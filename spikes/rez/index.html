@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spike F — REZ index in the browser</title>
+<style>
+body { font: 14px/1.5 ui-monospace, monospace; background: #10131a; color: #dfe6f0; margin: 24px; }
+h1 { font-size: 18px; }
+pre { background: #1a202b; padding: 12px; border-radius: 6px; white-space: pre-wrap; }
+.ok { color: #7ee787; }
+.fail { color: #ff7b72; }
+</style>
+</head>
+<body>
+<h1>Spike F — REZ index in the browser</h1>
+<p>Fetches only the index plus one byte range from the compact <code>NINA.REZ</code>, and checks normalization vectors.</p>
+<pre id="out">Loading…</pre>
+<script type="module">
+import { normPath } from "../../app/rez.mjs";
+
+const out = document.getElementById("out");
+const lines = [];
+const check = (name, got, want) => {
+  const ok = got === want;
+  lines.push(`${ok ? "OK  " : "FAIL"} ${name}: ${got}${ok ? "" : ` (expected ${want})`}`);
+  return ok;
+};
+
+try {
+  const index = await (await fetch("NINA.index.json")).json();
+  lines.push(`REZ_F_BROWSER_START`);
+  check("version", index.header.version, 1);
+  check("directory blocks", index.directoryBlocks, 155);
+  check("resources", index.resources, 1918);
+
+  const cshell = index.items["CSHELL.DLL"];
+  check("CSHELL.DLL pos", cshell?.pos, 98472);
+  check("CSHELL.DLL size", cshell?.size, 2039808);
+
+  const aibutes = index.items[normPath("attributes\\aibutes.TXT")];
+  check("attributes\\aibutes.TXT pos", aibutes?.pos, 5465472);
+  check("missing path", index.items["MISSING\\NOPE.TXT"], undefined);
+  check("backslash/case normalization", normPath("/Interface\\Menus\\New_Game_N.pcx"), "INTERFACE/MENUS/NEW_GAME_N.PCX");
+
+  const url = "http://127.0.0.1:8082/Nina%20Agent%20Chronicles/NINA.REZ";
+  const res = await fetch(url, { headers: { Range: `bytes=${cshell.pos}-${cshell.pos + 1}` } });
+  if (res.status !== 206 && res.status !== 200) throw new Error(`REZ range HTTP ${res.status}`);
+  const head = new Uint8Array(await res.arrayBuffer());
+  check("CSHELL.DLL MZ signature", String.fromCharCode(head[0], head[1]), "MZ");
+  lines.push(`REZ_F_BROWSER_OK`);
+} catch (e) {
+  lines.push(`REZ_F_BROWSER_FAIL: ${e.message}`);
+}
+out.textContent = lines.join("\n");
+out.className = lines.some(l => l.startsWith("FAIL") || l.startsWith("REZ_F_BROWSER_FAIL")) ? "fail" : "ok";
+</script>
+</body>
+</html>

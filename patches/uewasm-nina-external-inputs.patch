@@ -1,0 +1,82 @@
+--- a/rustlift/src/bin/uewrecomp/main.rs
++++ b/rustlift/src/bin/uewrecomp/main.rs
+@@ -1,6 +1,7 @@
+ //! The recompile step: links a game exe with its DLLs into one guest image (image.bin), has uewlift lift every
+ //! function to C, and writes the tables the runtime starts from (gen/meta.c) and the coverage report.
+ //!   uewrecomp recompile <job.json>      job: exe, out, mem_mb, search[], extra[], system_dlls, runtime, stdcall_cache
++//!                                       plus optional external_functions{} and startup_patches{} for non-Unreal PEs
+ //!   uewrecomp refresh <gen dir> <runtime dir> <stdcall cache>   bind imports to runtime functions added since the lift
+ //!   uewrecomp game-dlls <exe> [--real-eos]   the DLLs a game ships that it may load, as JSON {root, dlls}
+ //! A job with "real_eos": true links the game's own EOS SDK instead of leaving it to the runtime's stand-in.
+@@ -165,6 +166,25 @@
+     0
+ }
+ 
++/// Nina extension: extra inputs may be a map keyed by module name or index; a
++/// plain array applies to the first (main) module.
++fn module_field<'a>(job: &'a Value, key: &str, name: &str, idx: usize) -> Option<&'a Value> {
++    let v = job.get(key)?;
++    if let Some(m) = v.as_object() {
++        m.get(name).or_else(|| m.get(&idx.to_string()))
++    } else if idx == 0 {
++        Some(v)
++    } else {
++        None
++    }
++}
++
++fn pairs_rva(v: Option<&Value>) -> Vec<(u64, u64)> {
++    v.and_then(|x| x.as_array())
++        .map(|a| a.iter().filter_map(|p| Some((p.get(0)?.as_u64()?, p.get(1)?.as_u64()?))).collect())
++        .unwrap_or_default()
++}
++
+ fn recompile(job: &Value) {
+     let s = |k: &str| job.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+     let paths = |k: &str| -> Vec<PathBuf> { job.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(PathBuf::from).collect()).unwrap_or_default() };
+@@ -182,9 +202,18 @@
+     let images = lk.images();
+     let lo = lk.modules[0].base;
+     let mut span = vec![0u8; (lk.end - lo) as usize];
+-    for (m, img) in lk.modules.iter().zip(&images) {
++    for (idx, (m, img)) in lk.modules.iter().zip(&images).enumerate() {
+         let o = (m.base - lo) as usize;
+         span[o..o + img.len()].copy_from_slice(img);
++        // Applied after PE relocations/IAT writes, before uewlift reads image.bin.
++        for (site_rva, target_va) in pairs_rva(module_field(job, "startup_patches", &m.name, idx)) {
++            let off = site_rva as usize;
++            if off + 4 <= img.len() {
++                span[o + off..o + off + 4].copy_from_slice(&(target_va as u32).to_le_bytes());
++            } else {
++                eprintln!("startup patch for {} at rva 0x{site_rva:x} is outside the image", m.name);
++            }
++        }
+     }
+     std::fs::write(out.join("image.bin"), &span).unwrap_or_else(|e| die(&format!("image.bin: {e}")));
+     drop(span);
+@@ -192,7 +221,7 @@
+ 
+     // the lift itself: uewlift, beside this tool
+     let mut mods = Vec::new();
+-    for m in &lk.modules {
++    for (idx, m) in lk.modules.iter().enumerate() {
+         let p = &m.pe;
+         let exports: Vec<u32> = p.exports.values().chain(p.exports_ord.values()).filter_map(|e| if let pe::Export::Rva(r) = e { Some(*r) } else { None }).collect();
+         let sj: Vec<u64> = if p.bits == 64 { p.imports.iter().filter(|i| SETJMP.contains(&i.name.as_str())).map(|i| m.base + i.iat_rva as u64).collect() } else { vec![] };
+@@ -202,11 +231,15 @@
+         } else {
+             Default::default()
+         };
++        let mut functions: Vec<(u64, u64)> = p.functions.iter().map(|f| (f.0 as u64, f.1 as u64)).collect();
++        functions.extend(pairs_rva(module_field(job, "external_functions", &m.name, idx)));
++        functions.sort_unstable();
++        functions.dedup();
+         mods.push(json!({
+             "eh_starts": eh_starts.iter().map(|(a, o)| json!([a, o])).collect::<Vec<_>>(), "eh_conts": eh_conts,
+             "base": m.base, "bits": p.bits, "image_size": p.image_size, "entry_rva": p.entry_rva,
+             "sections": p.sections.iter().map(|s| json!([s.rva, s.vsize, s.executable()])).collect::<Vec<_>>(),
+-            "functions": p.functions.iter().map(|f| json!([f.0, f.1])).collect::<Vec<_>>(),
++            "functions": functions.iter().map(|f| json!([f.0, f.1])).collect::<Vec<_>>(),
+             "unwind": p.unwind.keys().collect::<Vec<_>>(), "family": p.family.iter().map(|(b, r)| json!([b, r])).collect::<Vec<_>>(),
+             "exports": exports, "tls_callbacks": p.tls_callbacks, "relocs": p.relocs, "sj_slots": sj,
+         }));

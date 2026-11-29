@@ -1,0 +1,10 @@
+# Runtime-discovered indirect-call absolute VAs in SRES.DLL.
+# The linked RVA is this value minus the module's original 0x10000000 base.
+10004c20
+1000afb0
+# Jump-table case targets recovered from the pre-split generated C.
+10008a36
+10008a70
+10008c88
+10009885
+10009890

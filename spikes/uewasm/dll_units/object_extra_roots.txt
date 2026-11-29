@@ -1,0 +1,11 @@
+# Runtime/jump-table case targets recovered from the pre-split generated C.
+1023f692
+1023f738
+1023f918
+# OBJECT.LTO vtable at original VA 0x102a9d98.  New Game calls its third
+# entry through an indirect call at lithtechreal.exe+0x2799; without these
+# roots the linked OBJECT.LTO address 0x91cba0 traps as unknown.
+10116590
+101165b0
+1012cba0
+101165c0

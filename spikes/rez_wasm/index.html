@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spike F2 — WASM REZ read</title>
+<style>
+body { font: 14px/1.5 ui-monospace, monospace; background: #10131a; color: #dfe6f0; margin: 24px; }
+pre { background: #1a202b; padding: 12px; border-radius: 6px; white-space: pre-wrap; }
+.ok { color: #7ee787; }
+.fail { color: #ff7b72; }
+</style>
+</head>
+<body>
+<h1>Spike F2 — WASM reads REZ through JS VFS seam</h1>
+<pre id="out">Loading…</pre>
+<script type="module">
+import createModule from "./index.js";
+import { normPath, parseRezIndex } from "../../app/rez.mjs";
+
+const out = document.getElementById("out");
+const lines = [];
+const check = (name, got, want) => {
+  const ok = got === want;
+  lines.push(`${ok ? "OK  " : "FAIL"} ${name}: ${got}${ok ? "" : ` (expected ${want})`}`);
+  return ok;
+};
+
+try {
+  const res = await fetch("http://127.0.0.1:8082/Nina%20Agent%20Chronicles/NINA.REZ");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  globalThis.__NINA_REZ_ARCHIVES = [bytes];
+
+  const index = parseRezIndex(bytes.buffer);
+  const cshell = index.items.get("CSHELL.DLL");
+  const aibutes = index.items.get(normPath("attributes\\aibutes.TXT"));
+
+  const Module = await createModule();
+  lines.push("REZ_WASM_BROWSER_START");
+  check("WASM capacity", Module._rez_static_capacity(), 64);
+  check("read CSHELL.DLL bytes", Module._rez_read_into_static(0, cshell.pos, 0, 2), 2);
+
+  const mzPtr = Module._rez_static_ptr();
+  const mz = String.fromCharCode(Module.HEAPU8[mzPtr], Module.HEAPU8[mzPtr + 1]);
+  check("CSHELL.DLL MZ signature", mz, "MZ");
+
+  check("read aibutes TXT bytes", Module._rez_read_into_static(0, aibutes.pos, 0, 4), 4);
+  check("oversized read rejected", Module._rez_read_into_static(0, cshell.pos, 0, 65), 0);
+  check("unknown archive rejected", Module._rez_read_into_static(1, cshell.pos, 0, 2), 0);
+  lines.push("REZ_WASM_BROWSER_OK");
+} catch (e) {
+  lines.push(`REZ_WASM_BROWSER_FAIL: ${e.message}`);
+}
+out.textContent = lines.join("\n");
+out.className = lines.some(l => l.startsWith("FAIL") || l.startsWith("REZ_WASM_BROWSER_FAIL")) ? "fail" : "ok";
+</script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+# Only README.md is kept as documentation.
+*.md
+!/README.md
+
+# Local upstream/toolchain checkouts; restore from pinned refs in README.md.
+/vendor/
+
+# Generated output, backups, and intermediate build trees.
+/build/
+/dist/
+/out/
+out_*/
+gen/
+/spikes/*/build/
+/spikes/uewasm/rootmaps.bak-*/
+*.bak
+*.bak-*
+*.tmp
+
+# Generated root maps and recompiler jobs.
+job_*.json
+*_functions*.json
+*.index.json
+coverage.json
+shell_job.json
+spikes/uewasm/dll_units/data/uncovered_text.json
+*.units
+*.disco.log
+spikes/uewasm/spike_c_*
+
+# Generated glue/binaries/WASM payloads.
+spikes/webgl2_hello/index.js
+spikes/rez_wasm/index.js
+*.wasm
+*.js.gz
+*.node
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.a
+*.bc
+*.bin
+*.pkg
+*.rez
+
+# Game assets and media (never publish original payloads).
+*.pcx
+*.dtx
+*.dds
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.ico
+*.wav
+*.mp3
+*.ogg
+*.avi
+
+# Archives, caches, and logs.
+*.tar
+*.tar.*
+*.gz
+*.zip
+*.7z
+*.log
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

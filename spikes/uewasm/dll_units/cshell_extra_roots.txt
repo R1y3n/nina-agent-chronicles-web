@@ -1,0 +1,12 @@
+10071ca0
+10071c90
+10071c70
+101722df
+1017229b
+# Jump-table case targets recovered from the pre-split generated C.
+10172171
+1017218c
+101721d8
+1017220f
+10172217
+1017224c

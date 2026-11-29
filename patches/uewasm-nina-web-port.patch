@@ -1,0 +1,4624 @@
+diff --git a/assets/stdcall32.json b/assets/stdcall32.json
+index 53dd272..f1f0a88 100644
+--- a/assets/stdcall32.json
++++ b/assets/stdcall32.json
+@@ -439,6 +439,7 @@
+ "FreeLibrary": 4,
+ "FreeLibraryWhenCallbackReturns": 8,
+ "FreeMibTable": 4,
++"FreeModeList": 0,
+ "FreeSid": 4,
+ "GdipAlloc": 4,
+ "GdipCloneImage": 8,
+@@ -675,6 +676,7 @@
+ "GetStringTypeA": 20,
+ "GetStringTypeExW": 20,
+ "GetStringTypeW": 16,
++"GetSupportedModes": 0,
+ "GetSysColor": 4,
+ "GetSysColorBrush": 4,
+ "GetSystemDefaultLCID": 0,
+@@ -700,6 +702,8 @@
+ "GetTempPath2W": 8,
+ "GetTempPathA": 8,
+ "GetTempPathW": 8,
++"GetTextCharacterExtra": 8,
++"GetTextExtentPoint32A": 16,
+ "GetTextExtentPoint32W": 16,
+ "GetTextMetricsW": 8,
+ "GetThreadContext": 8,
+@@ -1158,6 +1162,7 @@
+ "RemoveVectoredContinueHandler": 4,
+ "RemoveVectoredExceptionHandler": 4,
+ "ReplaceFileW": 24,
++"RenderDLLSetup": 0,
+ "ReportEventW": 36,
+ "ReportFault": 8,
+ "ResetEvent": 4,
+@@ -1295,6 +1300,7 @@
+ "SetStdHandle": 8,
+ "SetStretchBltMode": 8,
+ "SetTextAlign": 8,
++"SetTextCharacterExtra": 8,
+ "SetTextColor": 8,
+ "SetThreadAffinityMask": 8,
+ "SetThreadContext": 8,
+@@ -1404,6 +1410,7 @@
+ "SystemTimeToTzSpecificLocalTime": 12,
+ "TerminateProcess": 8,
+ "TerminateThread": 8,
++"TextOutA": 20,
+ "TextOutW": 20,
+ "Thread32First": 8,
+ "Thread32Next": 8,
+diff --git a/runtime/gpu_null.c b/runtime/gpu_null.c
+index 97e33b5..9030f47 100644
+--- a/runtime/gpu_null.c
++++ b/runtime/gpu_null.c
+@@ -1,4 +1,7 @@
+ #include "gpu.h"
++#if defined(__EMSCRIPTEN__) && defined(UEW_WEB_GPU)
++#include <emscripten/em_asm.h>
++#endif
+ 
+ static uint64_t frames, t_last;
+ 
+@@ -23,6 +26,18 @@ GpuBackend* gpu_gl_backend(void);
+ GpuBackend* gpu_wgpu_backend(void);
+ GpuBackend* gpu_web_backend(void)
+ {
++    /* Node smoke tests compile with the WebGL renderer but boot without a
++     * canvas.  Emscripten's GL shim has no device there, so keep the null
++     * backend selected instead of issuing GL calls. */
++#if defined(__EMSCRIPTEN__) && defined(UEW_WEB_GPU)
++    if (!EM_ASM_INT({
++            return ((typeof Module !== "undefined" && Module.canvas) ||
++                    (typeof document !== "undefined" && document.getElementById("canvas"))) ? 1 : 0;
++        })) {
++        host_log("[gpu] WebGL backend suppressed (no canvas)");
++        return NULL;
++    }
++#endif
+ #ifdef UEW_WEBGPU
+     GpuBackend* b = gpu_wgpu_backend();
+     if (b) return b;
+diff --git a/runtime/hle_file.c b/runtime/hle_file.c
+index 9e9f8ec..4654864 100644
+--- a/runtime/hle_file.c
++++ b/runtime/hle_file.c
+@@ -162,12 +162,17 @@ static uint32_t missing_error(const char* host);
+ static int file_trace = -1;
+ void mt_arm(const char* path);
+ static uint64_t open_guest2(const char* guest, uint32_t access, uint32_t disp, uint32_t flags);
+-static uint64_t open_guest(const char* guest, uint32_t access, uint32_t disp, uint32_t flags)
++void rt_backtrace_n(CPU* c, const char* tag, int max);
++static uint64_t open_guest(CPU* c, const char* guest, uint32_t access, uint32_t disp, uint32_t flags)
+ {
+     uint64_t h = open_guest2(guest, access, disp, flags);
+     mt_arm(guest);
+     if (file_trace < 0) file_trace = getenv("UEW_FILES") != NULL || host_query_flag("filetrace");
+     if (file_trace) host_log("[file] open %s -> %llx", guest, (unsigned long long)h);
++    if (c && host_query_flag("traceopen")) {
++        host_log("[open-trace] %s disp=%u access=%x h=%llx", guest ? guest : "(null)", disp, access, (unsigned long long)h);
++        rt_backtrace_n(c, "open", 24);
++    }
+     return h;
+ }
+ static uint64_t open_guest2(const char* guest, uint32_t access, uint32_t disp, uint32_t flags)
+@@ -214,9 +219,9 @@ static uint64_t open_file(const char* host, uint32_t access, uint32_t disp, uint
+     return h;
+ }
+ 
+-HLE(CreateFileW) { char g[1200]; wstr_to_utf8(A1, g, sizeof g); RET(open_guest(g, (uint32_t)A2, (uint32_t)ARG(5), (uint32_t)ARG(6))); }
+-HLE(CreateFileA) { RET(open_guest(GSTR(A1), (uint32_t)A2, (uint32_t)ARG(5), (uint32_t)ARG(6))); }
+-HLE(CreateFile2) { char g[1200]; wstr_to_utf8(A1, g, sizeof g); RET(open_guest(g, (uint32_t)A2, (uint32_t)A4, 0)); }
++HLE(CreateFileW) { char g[1200]; wstr_to_utf8(A1, g, sizeof g); RET(open_guest(c, g, (uint32_t)A2, (uint32_t)ARG(5), (uint32_t)ARG(6))); }
++HLE(CreateFileA) { RET(open_guest(c, GSTR(A1), (uint32_t)A2, (uint32_t)ARG(5), (uint32_t)ARG(6))); }
++HLE(CreateFile2) { char g[1200]; wstr_to_utf8(A1, g, sizeof g); RET(open_guest(c, g, (uint32_t)A2, (uint32_t)A4, 0)); }
+ 
+ static int std_of(uint64_t h) { return h == STD_IN ? 0 : h == STD_OUT ? 1 : h == STD_ERR ? 2 : -1; }
+ 
+diff --git a/runtime/hle_kernel32.c b/runtime/hle_kernel32.c
+index 7ffacd7..dcfe267 100644
+--- a/runtime/hle_kernel32.c
++++ b/runtime/hle_kernel32.c
+@@ -53,7 +53,8 @@ HLE(UnhandledExceptionFilter) { RET(0); }
+ HLE(SetUnhandledExceptionFilter) { RET(0); }
+ HLE(TerminateProcess) { host_log("[exit] TerminateProcess(%d) from %llx", (int)A2, (unsigned long long)LD64(R(4))); rt_exit((int)A2); }
+ void rt_backtrace(CPU* c, const char* tag);
+-HLE(ExitProcess) { int code = (int)A1; host_log("[exit] ExitProcess(%d)", code); rt_backtrace(c, "exit"); rt_detach_all(c); rt_exit(code); }
++void rt_call_trace_dump(void);
++HLE(ExitProcess) { int code = (int)A1; host_log("[exit] ExitProcess(%d) caller=%llx tid=%u", code, (unsigned long long)LD32(c->r[4] + (RT_G32 ? 0 : 8)), sched_current_id()); rt_call_trace_dump(); rt_backtrace(c, "exit"); rt_detach_all(c); rt_exit(code); }
+ HLE(GetProcessHeap) { RET(0x7000); }
+ HLE(HeapAlloc) { RET((A2 & 8) ? g_calloc(A3) : g_alloc(A3)); }
+ HLE(HeapFree) { g_free(A3); RET(1); }
+@@ -310,7 +311,8 @@ static const char* hle_modules[] = { "kernel32.dll", "kernelbase.dll", "ntdll.dl
+     "xinput9_1_0.dll", "d3d11.dll", "dxgi.dll", "d3d9.dll", "d3d8.dll", "dsound.dll", "xaudio2_7.dll", "xaudio2_9.dll", "dbghelp.dll",
+     "version.dll", "imm32.dll", "dwmapi.dll", "setupapi.dll", "iphlpapi.dll", "winhttp.dll", "wininet.dll", "crypt32.dll",
+     "bcrypt.dll", "d3dcompiler_47.dll", "dinput8.dll", "hid.dll", "psapi.dll", "powrprof.dll", "secur32.dll", "normaliz.dll",
+-    "steam_api64.dll", "xaudio2_9redist.dll", "x3daudio1_7.dll", "eossdk-win64-shipping.dll", "eossdk-win32-shipping.dll", NULL };
++    "steam_api64.dll", "xaudio2_9redist.dll", "x3daudio1_7.dll", "eossdk-win64-shipping.dll", "eossdk-win32-shipping.dll",
++    "d3d.ren", NULL };
+ #define HLE_MOD_BASE 0x7FF00000ull
+ #define SKIP_MOD_BASE 0x7FE00000ull
+ void hle_set_error(uint32_t e);
+diff --git a/runtime/hle_misc.c b/runtime/hle_misc.c
+index 62edfde..1ca8cb1 100644
+--- a/runtime/hle_misc.c
++++ b/runtime/hle_misc.c
+@@ -340,7 +340,15 @@ HLE(GetDeviceCaps)
+     RET(i == 88 || i == 90 ? 96 : i == 12 ? 32 : i == 8 ? 1920 : i == 10 ? 1080 : i == 116 ? 60 : i == 14 ? 1 : 0);
+ }
+ HLE(GetTextExtentPoint32W) { ST32(A4, (uint32_t)(8 * A3)); ST32(A4 + 4, 16); RET(1); }
+-HLE(CreateDIBSection) { uint32_t w = (uint32_t)LD32(A2 + 4), h = (uint32_t)(int32_t)LD32(A2 + 8); uint64_t bits = g_calloc((uint64_t)w * (h & 0x7FFFFFFF) * 4 + 16); if (A4) STP(A4, bits); RET(0x90006); }
++HLE(CreateDIBSection)
++{
++    uint32_t w = (uint32_t)LD32(A2 + 4);
++    int32_t ch = (int32_t)LD32(A2 + 8); /* negative height means a top-down DIB */
++    uint32_t h = ch < 0 ? (uint32_t)(-(int64_t)ch) : (uint32_t)ch;
++    uint64_t bits = g_calloc((uint64_t)w * h * 4 + 16);
++    if (A4) STP(A4, bits);
++    RET(0x90006);
++}
+ STUB(wglCreateContext, 0)
+ STUB(wglDeleteContext, 0)
+ STUB(wglMakeCurrent, 0)
+diff --git a/runtime/hle_sync.c b/runtime/hle_sync.c
+index bcd55b1..a4c04f1 100644
+--- a/runtime/hle_sync.c
++++ b/runtime/hle_sync.c
+@@ -146,7 +146,11 @@ static uint32_t wait_loop(CPU* c, uint32_t n, const uint64_t* hs, int all, uint3
+         if (host_ticks_ns() >= deadline) return 0x102;
+         if (sched_thread_count() <= 1 && ms == 0xFFFFFFFF) {
+             static int warned;
+-            if (!warned++) host_log("[sync] wait would block forever with no other thread; continuing");
++            if (!warned++) {
++                char desc[256];
++                wait_desc(t, desc, sizeof desc);
++                host_log("[sync] wait would block forever with no other thread; continuing%s", desc);
++            }
+             return 0;
+         }
+         sched_block(c, wait_check, deadline);
+diff --git a/runtime/hle_win32.c b/runtime/hle_win32.c
+index 0c6d3fc..122a4e9 100644
+--- a/runtime/hle_win32.c
++++ b/runtime/hle_win32.c
+@@ -30,8 +30,10 @@ HLE(IsBadStringPtrW) { RET(0); }
+ HLE(FatalAppExitA) { host_log("[exit] FatalAppExit: %s", A2 ? GSTR(A2) : ""); rt_exit(255); }
+ HLE(FatalAppExitW) { char b[512] = ""; if (A2) wstr_to_utf8(A2, b, sizeof b); host_log("[exit] FatalAppExit: %s", b); rt_exit(255); }
+ 
+-HLE(CreateFontA) { RET(0x7A000302); }
+-HLE(CreateFontIndirectA) { RET(0x7A000302); }
++/* Nina's Linux shim returns 1 for every GDI font.  Returning a fake pointer
++ * here made later code treat the handle as an address; keep it a small token. */
++HLE(CreateFontA) { RET(1); }
++HLE(CreateFontIndirectA) { RET(1); }
+ 
+ HLE(SHGetSpecialFolderPathA)
+ {
+diff --git a/runtime/host.c b/runtime/host.c
+index a90d1d3..ad1e87e 100644
+--- a/runtime/host.c
++++ b/runtime/host.c
+@@ -106,6 +106,11 @@ static _Thread_local HCtx main_hctx;
+ static _Thread_local HCtx* cur_hctx;
+ static int next_hctx = 1;
+ 
++#if defined(UEW_NO_ASYNC)
++/* Builds that preload all data can stay on the page thread: no coroutine can
++ * suspend, so context switches are intentionally a no-op. */
++EM_JS(void, uew_js_switch, (int from, int to, HCtx* target), {});
++#else
+ EM_ASYNC_JS(void, uew_js_switch, (int from, int to, HCtx* target), {
+     Module.uewRes = Module.uewRes || {};
+     await new Promise(resolve => {
+@@ -115,6 +120,7 @@ EM_ASYNC_JS(void, uew_js_switch, (int from, int to, HCtx* target), {
+         else Module._uew_ctx_start(target);
+     });
+ });
++#endif
+ 
+ EMSCRIPTEN_KEEPALIVE void uew_ctx_start(HCtx* c)
+ {
+@@ -124,6 +130,16 @@ EMSCRIPTEN_KEEPALIVE void uew_ctx_start(HCtx* c)
+ }
+ 
+ void* host_ctx_main(void) { cur_hctx = &main_hctx; return &main_hctx; }
++#if defined(UEW_NO_ASYNC)
++/* Without WASM suspension a second context can never be entered, and leaving
++ * one in the scheduler would strand its stack.  Keep the single page thread. */
++void* host_ctx_new(void (*entry)(void*), void* arg, size_t stack)
++{
++    (void)entry; (void)arg; (void)stack;
++    return NULL;
++}
++void host_ctx_switch(void* to) { (void)to; }
++#else
+ void* host_ctx_new(void (*entry)(void*), void* arg, size_t stack)
+ {
+     HCtx* c = calloc(1, sizeof *c);
+@@ -153,6 +169,7 @@ void host_ctx_switch(void* to)
+     _emscripten_stack_restore(me->sp);
+     cur_hctx = me;
+ }
++#endif
+ /* only for contexts that will never run again (their thread exited) */
+ EM_JS(void, uew_js_ctx_drop, (int id), { if (Module.uewRes) delete Module.uewRes[id]; });
+ void host_ctx_free(void* ctx)
+@@ -163,6 +180,11 @@ void host_ctx_free(void* ctx)
+     free(c->mem);
+     free(c);
+ }
++#if defined(UEW_NO_ASYNC)
++EM_JS(void, uew_js_sleep, (int ms), {});
++/* one macrotask turn without setTimeout's 4 ms clamp */
++EM_JS(void, uew_js_yield, (void), {});
++#else
+ EM_ASYNC_JS(void, uew_js_sleep, (int ms), { await new Promise(r => setTimeout(r, ms)); });
+ /* one macrotask turn without setTimeout's 4 ms clamp */
+ EM_ASYNC_JS(void, uew_js_yield, (void), {
+@@ -173,6 +195,7 @@ EM_ASYNC_JS(void, uew_js_yield, (void), {
+         ch.port2.postMessage(0);
+     });
+ });
++#endif
+ static uint64_t browser_turn;
+ static int frame_pending;
+ int host_ext_waits;
+@@ -195,6 +218,9 @@ volatile uint32_t uew_frame_seq;
+ volatile uint32_t uew_wake_word;
+ /* waits up to ms, or until the animation frame fires; short waits use a message turn (setTimeout clamps nested
+    calls to 4 ms) */
++#if defined(UEW_NO_ASYNC)
++EM_JS(void, uew_js_idle, (double ms, volatile uint32_t* wake), {});
++#else
+ EM_ASYNC_JS(void, uew_js_idle, (double ms, volatile uint32_t* wake), {
+     await new Promise(r => {
+         let done = false;
+@@ -216,6 +242,7 @@ EM_ASYNC_JS(void, uew_js_idle, (double ms, volatile uint32_t* wake), {
+         } else setTimeout(fin, ms - 1);
+     });
+ });
++#endif
+ void host_frame_request(void) { frame_pending = 1; uew_js_frame_request(&uew_frame_seq); }
+ uint32_t host_frame_seq(void) { return uew_frame_seq; }
+ void host_frame_done(void) { frame_pending = 0; browser_turn = host_ticks_ns(); }
+diff --git a/runtime/host_remote.c b/runtime/host_remote.c
+index d849e61..d8d2f29 100644
+--- a/runtime/host_remote.c
++++ b/runtime/host_remote.c
+@@ -16,10 +16,19 @@ EM_JS_DEPS(uew_remote, "$stringToNewUTF8,$UTF8ToString");
+ int uew_rf_find(const char* path, double* size, double* mtime);
+ char* uew_rf_list(const char* path);
+ int uew_rf_read_cached(int id, double off, int len, uint8_t* dst);
++#if defined(UEW_NO_ASYNC)
++/* The synchronous web build does its byte-range reads in the page's preRun
++ * adapter with XMLHttpRequest, so no WASM suspension is needed here. */
++EM_JS(int, uew_rf_read, (int id, double off, int len, uint8_t* dst), {
++    // dst: a BigInt in a 64-bit (memory64) module; read() takes a plain, non-negative byte address
++    return Module.uewFiles.readSync(id, off, len, typeof dst == "bigint" ? Number(dst) : dst >>> 0);
++});
++#else
+ EM_ASYNC_JS(int, uew_rf_read, (int id, double off, int len, uint8_t* dst), {
+     // dst: a BigInt in a 64-bit (memory64) module; read() takes a plain, non-negative byte address
+     return await Module.uewFiles.read(id, off, len, typeof dst == "bigint" ? Number(dst) : dst >>> 0);
+ });
++#endif
+ void uew_rf_start(int id, double off, int len);
+ int uew_rf_ready(int id, double off, int len);
+ static int rf_ready(GThread* t) { return uew_rf_ready((int)t->block_a, (double)t->block_b, (int)t->block_n); }
+@@ -33,6 +42,10 @@ static ssize_t rf_read(void* p, char* buf, size_t n)
+     if (f->pos >= f->size) return 0;
+     if (n > f->size - f->pos) n = (size_t)(f->size - f->pos);
+     int r = uew_rf_read_cached(f->id, (double)f->pos, (int)n, (uint8_t*)buf);
++#if defined(UEW_NO_ASYNC)
++    /* No other green thread can run here: fetch the missing block synchronously. */
++    if (r < 0 && n) r = uew_rf_read(f->id, (double)f->pos, (int)n, (uint8_t*)buf);
++#else
+     if (r < 0 && n) {
+         /* only this thread waits for the download; the others keep running */
+         GThread* t = sched_current();
+@@ -43,6 +56,7 @@ static ssize_t rf_read(void* p, char* buf, size_t n)
+         sched_block_ext(sched_current_cpu(), rf_ready, ~0ull);
+         r = uew_rf_read_cached(f->id, (double)f->pos, (int)n, (uint8_t*)buf);
+     }
++#endif
+ #ifdef UEW_THREADS
+     /* the waiting read runs in the page's file cache, which only the page's thread can reach */
+     if (r < 0 && !emscripten_is_main_runtime_thread()) return -1;
+diff --git a/runtime/host_web.c b/runtime/host_web.c
+index bb5ebbd..029db1c 100644
+--- a/runtime/host_web.c
++++ b/runtime/host_web.c
+@@ -62,9 +62,15 @@ int host_query_int(const char* name);
+ char* web_trace_filter(void);
+ const char* host_trace_filter(void) { return web_trace_filter(); }
+ 
++#if defined(UEW_NO_ASYNC)
++/* The synchronous build cannot yield to the page without WASM suspension; the
++ * frame loop is paced by the browser callback instead of this wait. */
++EM_JS(void, host_frame_yield, (void), {});
++#else
+ EM_ASYNC_JS(void, host_frame_yield, (void), {
+     await new Promise(r => (typeof requestAnimationFrame !== "undefined" ? requestAnimationFrame : setTimeout)(r));
+ });
++#endif
+ 
+ int web_canvas_w(void);
+ int web_canvas_h(void);
+diff --git a/runtime/rt.c b/runtime/rt.c
+index 3a276c1..10ed880 100644
+--- a/runtime/rt.c
++++ b/runtime/rt.c
+@@ -641,9 +641,49 @@ void rt_lock_report(void)
+ #else
+ #define THUNK_LOCKS(k) 1
+ #endif
++/* Last guest call targets, for diagnosing a browser-only exit: the lifted
++   backtrace contains stale data words, so it cannot show what was called just
++   before ExitProcess.  A fixed ring costs two stores per call and no memory
++   allocation, and is dumped by ExitProcess. */
++#define CALL_RING_N 64
++static uint64_t call_ring[CALL_RING_N];
++static unsigned call_ring_at;
++static void call_ring_push(uint64_t t)
++{
++    call_ring[call_ring_at++ % CALL_RING_N] = t;
++}
++void rt_call_trace_dump(void)
++{
++    host_log("[calltrace] last %u guest calls:", call_ring_at < CALL_RING_N ? call_ring_at : CALL_RING_N);
++    unsigned n = call_ring_at < CALL_RING_N ? call_ring_at : CALL_RING_N;
++    uint64_t line[8];
++    int have = 0;
++    for (unsigned i = 0; i < n; i++) {
++        unsigned k = (call_ring_at - n + i) % CALL_RING_N;
++        line[have++] = call_ring[k];
++        if (have == 8) {
++            host_log("[calltrace] %08llx %08llx %08llx %08llx %08llx %08llx %08llx %08llx",
++                     (unsigned long long)line[0], (unsigned long long)line[1],
++                     (unsigned long long)line[2], (unsigned long long)line[3],
++                     (unsigned long long)line[4], (unsigned long long)line[5],
++                     (unsigned long long)line[6], (unsigned long long)line[7]);
++            have = 0;
++        }
++    }
++    if (have) {
++        for (; have < 8; have++) line[have] = 0;
++        host_log("[calltrace] %08llx %08llx %08llx %08llx %08llx %08llx %08llx %08llx",
++                 (unsigned long long)line[0], (unsigned long long)line[1],
++                 (unsigned long long)line[2], (unsigned long long)line[3],
++                 (unsigned long long)line[4], (unsigned long long)line[5],
++                 (unsigned long long)line[6], (unsigned long long)line[7]);
++    }
++}
++
+ void rt_call(CPU* c, uint64_t t)
+ {
+     STACK_CHECK(c, t);
++    call_ring_push(t);
+     if (t >= DYN_BASE && t < DYN_BASE + 8ull * ndyn) {
+         size_t k = (t - DYN_BASE) / 8;
+         rt_lock();
+@@ -768,6 +808,7 @@ GuestFn rt_ic_fn(CPU* c, uint64_t t, IC* ic)
+ void rt_call_ic(CPU* c, uint64_t t, IC* ic)
+ {
+     STACK_CHECK(c, t);
++    call_ring_push(t);
+     GuestFn f = lookup_fn(t);
+     if (f) {
+         ic_fill(ic, t, f);
+@@ -1348,9 +1389,9 @@ int rt_main(int argc, char** argv, const char* image_path)
+     zero_free = !host_query_flag("nozerofree");
+     build_fn_hash();
+     units_init(IMAGE_HI);
+-    const ModuleInfo* exe = NULL;
+-    for (size_t i = 0; i < rt_module_count; i++)
+-        if (!rt_modules[i].is_dll) exe = &rt_modules[i];
++    /* uewrecomp emits main exe as module 0.  Do not pick the last non-DLL:
++       Nina links OBJECT.LTO as a non-DLL module and it would shadow the exe. */
++    const ModuleInfo* exe = &rt_modules[0];
+     g_exe_base = exe->base;
+ 
+     CPU* c = &main_cpu;
+@@ -1392,6 +1433,8 @@ static int guest_main(void* arg)
+ {
+     CPU* c = arg;
+     const ModuleInfo* exe = main_exe;
++    host_log("[boot] guest_main exe=%s entry=%llx modules=%zu", exe->name,
++             (unsigned long long)(exe->base + exe->entry_rva), rt_module_count);
+     if (setjmp(exit_jmp) == 0) {
+         for (size_t i = 0; i < rt_module_count; i++) {
+             const ModuleInfo* m = &rt_modules[i];
+@@ -1401,14 +1444,18 @@ static int guest_main(void* arg)
+             }
+             if (m->is_dll && m->entry_rva) {
+                 uint64_t a[3] = { m->base, 1, 0 };
++                host_log("[boot] DllMain %s at %llx", m->name, (unsigned long long)(m->base + m->entry_rva));
+                 if (!(uint32_t)rt_invoke(c, m->base + m->entry_rva, 3, a)) host_log("[load] %s DllMain failed", m->name);
+             }
+         }
++        host_log("[boot] calling exe entry %llx", (unsigned long long)(exe->base + exe->entry_rva));
+         R(4) -= GP;
+         STP(R(4), RET_SENTINEL);
+         rt_call(c, exe->base + exe->entry_rva);
+         exit_code = (int)R(0);
++        host_log("[boot] exe entry returned %d", exit_code);
+     }
++    host_log("[boot] guest_main exit %d", exit_code);
+     return exit_code;
+ }
+ 
+diff --git a/runtime/sched.c b/runtime/sched.c
+index 94d6a81..804551f 100644
+--- a/runtime/sched.c
++++ b/runtime/sched.c
+@@ -19,7 +19,63 @@ static int ncheck_names;
+ static uint64_t idle_by[18];
+ static uint64_t report_last;
+ 
+-int sched_thread_count(void) { return nthreads; }
++#if defined(UEW_NO_ASYNC)
++/* host_ctx_new() always fails in the no-async WASM build.  Only the engine's
++ * stream-service thread is safe to run on the calling stack: it performs one
++ * bounded file-service pass and exits.  CSHELL's other thread is its crash
++ * reporter (it waits forever for a crash event), so it must stay "exited" as
++ * before.  Running the stream thread is what lets New Game load the world. */
++static GThread* pending_threads;
++static int pending_count, running_pending;
++
++static void sched_run_pending(void)
++{
++    if (running_pending) return;
++    running_pending = 1;
++    while (pending_threads) {
++        GThread** pp = &pending_threads;
++        while (*pp && ((*pp)->done || (*pp)->suspended)) {
++            GThread* skip = *pp;
++            if (skip->done) {
++                *pp = skip->next_pending;
++                skip->next_pending = NULL;
++                pending_count--;
++            } else {
++                pp = &skip->next_pending;
++            }
++        }
++        if (!*pp) break;
++        GThread* t = *pp;
++        *pp = t->next_pending;
++        t->next_pending = NULL;
++        pending_count--;
++
++        GThread* saved = current;
++        current = t;
++        t->sync_run = 1;
++        host_log("[thread] running %d synchronously (start %x, param %x)", t->tid,
++                 (unsigned)t->start, (unsigned)t->param);
++        if (setjmp(t->exit_jmp) == 0) {
++            uint64_t a = t->param;
++            t->cpu->r[0] = rt_invoke(t->cpu, t->start, 1, &a);
++            t->exit_code = (uint32_t)t->cpu->r[0];
++        }
++        t->sync_run = 0;
++        t->done = 1;
++        ndead++;              /* reap() expects a matching dead-thread count */
++        current = saved;
++    }
++    running_pending = 0;
++}
++#endif
++
++int sched_thread_count(void) {
++#if defined(UEW_NO_ASYNC)
++    return nthreads + pending_count;
++#else
++    return nthreads;
++#endif
++}
+ 
+ /* debug: what each green thread is doing (Module._uew_threads() from the page) */
+ void sched_note_wait(CPU* c, uint32_t n, uint64_t h, uint32_t ms)
+@@ -102,8 +158,23 @@ GThread* sched_create(uint64_t start, uint64_t param, int suspended)
+     t->cpu->gsbase = rt_make_teb(stack, stack_size, t->tid);
+     t->cpu->r[4] = (stack + stack_size - 64) & ~15ull;
+     t->ctx = host_ctx_new(thread_entry, t, 4u << 20);
++#if defined(UEW_NO_ASYNC)
++    if (!t->ctx && t->start == 0x44e4c0ull) {
++        t->next = threads;
++        threads = t;
++        t->next_pending = pending_threads;
++        pending_threads = t;
++        pending_count++;
++        host_log("[thread] queued %d for synchronous stream run (param %x, suspended %d)",
++                 t->tid, (unsigned)t->param, t->suspended);
++        return t;
++    }
++#endif
+     if (!t->ctx) {
+         host_log("[thread] can't create host context; thread %d won't run", t->tid);
++        t->done = 1;
++        t->exit_code = 0;
++        t->suspended = 0;
+         return t;
+     }
+     t->next = threads;
+@@ -200,6 +271,16 @@ static void sched_idle(uint64_t deadline)
+     }
+     idle_by[why] += run_since - now;
+ }
++#if defined(UEW_NO_ASYNC)
++/* A build with no WASM suspension has no browser turns and no second context:
++ * waiting here would spin forever.  Return the current state instead. */
++int sched_block(CPU* c, SchedCheck check, uint64_t deadline)
++{
++    (void)c; (void)deadline;
++    sched_run_pending();
++    return check(current);
++}
++#else
+ int sched_block(CPU* c, SchedCheck check, uint64_t deadline)
+ {
+     GThread* me = current;
+@@ -213,6 +294,7 @@ int sched_block(CPU* c, SchedCheck check, uint64_t deadline)
+         if (!switched) sched_idle(deadline);
+     }
+ }
++#endif
+ int sched_block_ext(CPU* c, SchedCheck check, uint64_t deadline)
+ {
+     host_ext_waits++;
+@@ -310,9 +392,18 @@ static void switch_to(GThread* t)
+ 
+ /* a thread that polls through system calls without ever blocking (lock/check/unlock loops) would starve the others
+    on one core: after a few ms of running, hand over */
++#if defined(UEW_NO_ASYNC)
++void nr_mss_tick(void);
++#endif
+ void sched_tick(CPU* c)
+ {
+     host_browser_turn();
++#if defined(UEW_NO_ASYNC)
++    /* No coroutine can run the Miles mixer thread in this build.  The guest
++     * hits this back-edge tick often enough to keep the PCM ring fed. */
++    nr_mss_tick();
++    sched_run_pending();
++#endif
+     if (nthreads <= 1) return;
+     uint64_t now = host_ticks_ns();
+     if (now >= prio_next) {
+@@ -357,6 +448,9 @@ void sched_exit_current(CPU* c, uint32_t code)
+     }
+     current->exit_code = code;
+     current->done = 1;
++#if defined(UEW_NO_ASYNC)
++    if (current->sync_run) longjmp(current->exit_jmp, 1);
++#endif
+     nthreads--;
+     ndead++;
+     sched_yield(c);
+diff --git a/runtime/sched.h b/runtime/sched.h
+index 21aff1d..bf010a8 100644
+--- a/runtime/sched.h
++++ b/runtime/sched.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "host.h"
++#include <setjmp.h>
+ 
+ typedef struct GThread {
+     int tid;
+@@ -28,6 +29,11 @@ typedef struct GThread {
+     struct GThread* all_next;                /* real-thread builds: every thread, for lookups by id */
+     int lockd;                               /* real-thread builds: its depth in the global lock while switched out */
+     void* eh;                                /* 32-bit games: frames that can catch C++ exceptions (rt.c) */
++    /* UEW_NO_ASYNC: host coroutines cannot exist, so CreateThread runs its
++     * entry synchronously from the scheduler instead. */
++    struct GThread* next_pending;
++    jmp_buf exit_jmp;
++    int sync_run;
+ } GThread;
+ typedef int (*SchedCheck)(GThread* t);
+ /* runs other threads until check(current) holds (1) or the deadline passes (0) */
+diff --git a/runtime/web/uew_files.js b/runtime/web/uew_files.js
+index cff9160..1e4d8f1 100644
+--- a/runtime/web/uew_files.js
++++ b/runtime/web/uew_files.js
+@@ -2,6 +2,13 @@
+ // data/<id> is its first part and data/<id>.<n> the rest.
+ (() => {
+   if (typeof ENVIRONMENT_IS_PTHREAD != "undefined" && ENVIRONMENT_IS_PTHREAD) return;   // page-side only; worker threads skip it
++  // A game-specific VFS can replace the packed-data implementation by defining
++  // Module.uewFilesFactory before game.js is loaded.  Nina uses this to mount a
++  // single REZ archive through byte ranges instead of copying game data here.
++  if (typeof Module !== "undefined" && Module.uewFilesFactory) {
++    Module.uewFiles = Module.uewFilesFactory();
++    return;
++  }
+   const BLOCK = 1 << 20;
+   const F = Module.uewFiles = {
+     base: Module.uewDataUrl || "data/", part: 16 << 20, cacheMax: (+new URLSearchParams(location.search).get("cachemb") || Module.uewCacheMB || 640) << 20,
+diff --git a/runtime/web/uew_host.js b/runtime/web/uew_host.js
+index c2534d1..c8bf2ff 100644
+--- a/runtime/web/uew_host.js
++++ b/runtime/web/uew_host.js
+@@ -80,6 +80,19 @@ addToLibrary({
+   js_audio_open__sig: 'ii',
+   js_audio_open: function (rate) {
+     if (Module.uewAudio) return 1;
++    // The worker never returns to its event loop, so an in-worker AudioContext
++    // can never finish addModule() or resume on a user gesture.  Write PCM into
++    // a shared ring instead; the page owns the real AudioContext and worklet.
++    const R = globalThis.NinaAudioRing;
++    const ring = Module.uewAudioRing || (R && Module.uewAudioSab
++      ? (Module.uewAudioRing = R.attach(Module.uewAudioSab)) : null);
++    if (ring) {
++      Module.uewAudio = { ring, rate, peak: 0, pushed: 0, start: -1 };
++      if (typeof console !== "undefined" && console.log)
++        console.log("[audio] shared PCM ring attached (" + ring.cap + " frames)");
++      return 1;
++    }
++    // Page-thread fallback (kept for non-worker hosts).
+     if (typeof AudioContext === "undefined" || !globalThis.AudioWorkletNode) return 0;
+     const A = Module.uewAudio = { ctx: new AudioContext({ sampleRate: rate, latencyHint: "interactive" }), node: null, pushed: 0, start: -1, rate, pending: [] };
+     const code = `class P extends AudioWorkletProcessor {
+@@ -102,7 +115,7 @@ addToLibrary({
+         A.pending = [];
+     });
+     const resume = () => { if (A.ctx.state !== "running") A.ctx.resume(); };
+-    for (const ev of ["keydown", "mousedown", "touchstart", "pointerdown"]) window.addEventListener(ev, resume, { capture: true });
++    for (const ev of ["keydown", "mousedown", "touchstart", "pointerdown"]) globalThis.addEventListener?.(ev, resume, { capture: true });
+     return 1;
+ },
+   js_audio_queued__proxy: 'sync',
+@@ -111,6 +124,7 @@ addToLibrary({
+   js_audio_queued: function () {
+     const A = Module.uewAudio;
+     if (!A) return 0;
++    if (A.ring) return globalThis.NinaAudioRing.queued(A.ring);
+     // until the page may play sound, time still passes (games wait for sounds to end) and samples are dropped
+     const live = A.ctx.state === "running" && !!A.node;
+     const now = live ? A.ctx.currentTime : performance.now() / 1000;
+@@ -123,7 +137,12 @@ addToLibrary({
+   js_audio_restart__proxy: 'sync',
+   js_audio_restart__deps: ['$UTF8ToString', '$stringToNewUTF8'],
+   js_audio_restart__sig: 'v',
+-  js_audio_restart: function () { const A = Module.uewAudio; if (A) A.start = -1; },
++  js_audio_restart: function () {
++    const A = Module.uewAudio;
++    if (!A) return;
++    if (A.ring) { globalThis.NinaAudioRing.reset(A.ring); A.start = -1; return; }
++    A.start = -1;
++},
+   js_audio_write__proxy: 'sync',
+   js_audio_write__deps: ['$UTF8ToString', '$stringToNewUTF8'],
+   js_audio_write__sig: 'vpi',
+@@ -133,6 +152,11 @@ addToLibrary({
+     const src = HEAPF32.subarray(frames / 4, frames / 4 + count * 2);
+     // loudest recent sample (every 8th), for tests that check sound is really produced
+     for (let i = 0; i < src.length; i += 8) { const v = Math.abs(src[i]); if (v > (A.peak || 0)) A.peak = v; }
++    if (A.ring) {
++      globalThis.NinaAudioRing.write(A.ring, src, count);
++      A.pushed += count;
++      return;
++    }
+     if (!A.live) { A.pushed += count; return; }
+     const b = new Float32Array(count * 2);
+     b.set(src);
+@@ -199,9 +223,14 @@ addToLibrary({
+   host_query_hex__deps: ['$UTF8ToString'],
+   host_query_hex__sig: 'dp',
+   host_query_hex: function (name) {
+-    if (typeof location === "undefined") return 0;
+-    const m = new RegExp("[?&]" + UTF8ToString(name) + "=([0-9a-fA-F]+)(&|$)").exec(location.search);
+-    return m ? parseInt(m[1], 16) : 0;
++    const key = UTF8ToString(name);
++    if (typeof location !== "undefined") {
++      const m = new RegExp("[?&]" + key + "=([0-9a-fA-F]+)(&|$)").exec(location.search);
++      if (m) return parseInt(m[1], 16);
++    }
++    // Node harness: allow diagnostics such as `rentrace=1 node tools/run_engine_node.cjs ...`.
++    if (typeof process === "object" && process.env && process.env[key]) return parseInt(process.env[key], 16) || 0;
++    return 0;
+   },
+   host_page_int__proxy: 'sync',
+   host_page_int__deps: ['$UTF8ToString', '$stringToNewUTF8'],
+diff --git a/rustlift/Cargo.lock b/rustlift/Cargo.lock
+index 745cead..a771678 100644
+--- a/rustlift/Cargo.lock
++++ b/rustlift/Cargo.lock
+@@ -10,9 +10,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+ 
+ [[package]]
+ name = "aes"
+-version = "0.9.3"
++version = "0.9.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "35f0f96ce78e38c3dc6d8948aa8163d06385be74000f3c7a95bf1eef35d3ea32"
++checksum = "f8eb277bec05f56a0e0591f155a484cbd0f4f07ff2905051a48c72f004f7ed58"
+ dependencies = [
+  "cipher",
+  "cpubits",
+diff --git a/rustlift/src/bin/uewbuild.rs b/rustlift/src/bin/uewbuild.rs
+index aae66b9..de8486b 100644
+--- a/rustlift/src/bin/uewbuild.rs
++++ b/rustlift/src/bin/uewbuild.rs
+@@ -267,6 +267,20 @@ fn compile(j: &Value) {
+     }
+     let newest_h = ["rt.h", "sse.h"].iter().map(|n| mtime(&runtime.join(n))).max().unwrap();
+     let gen = sorted_glob(&out.join("gen"), "c");
++    // Runtime-only defines must not invalidate the (very large) generated-code
++    // object cache: a web-mode switch only needs the small runtime recompiled.
++    let rt_cflags = strs(j, "runtime_cflags");
++    let rt_stamp = obj.join("runtime_flags.txt");
++    let rt_key = rt_cflags.join(" ");
++    if fs::read_to_string(&rt_stamp).ok().as_deref() != Some(rt_key.as_str()) {
++        for o in sorted_glob(&obj, "o") {
++            let s = stem(&o);
++            if !out.join("gen").join(format!("{s}.c")).exists() {
++                let _ = fs::remove_file(o);
++            }
++        }
++        let _ = fs::write(&rt_stamp, &rt_key);
++    }
+     // third-party libraries in the runtime (BearSSL, for Schannel): compiled once, objects named bssl_<file>
+     let bssl = runtime.join("third_party").join("bearssl");
+     let mut lib_srcs = Vec::new();
+@@ -322,13 +336,15 @@ fn compile(j: &Value) {
+                 .chain(cflags.iter().filter(|f| !f.starts_with("-s")).cloned())
+                 .chain(["-c".into(), srcs, "-o".into(), o])
+                 .collect(),
+-            _ => std::iter::once(emcc.clone())
+-                .chain(cflags.iter().cloned())
+-                .chain(lib_inc.iter().cloned())
+-                .chain(PORTS.iter().map(|s| s.to_string()))
+-                .chain(debug_defs.iter().cloned())
+-                .chain(["-c".into(), srcs, "-o".into(), o])
+-                .collect(),
++            _ => {
++                let mut v: Vec<String> = std::iter::once(emcc.clone()).chain(cflags.iter().cloned()).collect();
++                if !generated { v.extend(rt_cflags.iter().cloned()); }
++                v.extend(lib_inc.iter().cloned());
++                v.extend(PORTS.iter().map(|s| s.to_string()));
++                v.extend(debug_defs.iter().cloned());
++                v.extend(["-c".into(), srcs, "-o".into(), o]);
++                v
++            }
+         };
+         jobs.push(Job { name, cmd, mb: if clang.is_some() && generated { mb } else { mb + 200.0 } });
+     }
+@@ -363,8 +379,18 @@ fn compile(j: &Value) {
+     link.extend(["-sSTACK_SIZE=16MB", env_flag, "-sEXIT_RUNTIME=1", "-sMODULARIZE=0", "-sINVOKE_RUN=1"].iter().map(|s| s.to_string()));
+     link.extend(PORTS.iter().map(|s| s.to_string()));
+     link.extend(
+-        ["-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sSUPPORT_LONGJMP=wasm", "-sJSPI", "-sJSPI_EXPORTS=['uew_ctx_start']"].iter().map(|s| s.to_string()),
++        ["-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sSUPPORT_LONGJMP=wasm"].iter().map(|s| s.to_string()),
+     );
++    // JSPI needs WebAssembly.Suspending/Promising, which is still not enabled by
++    // default in every browser.  Classic Asyncify works everywhere WebGL2 does.
++    match st(j, "async_mode") {
++        "none" => {} // synchronous runtime: no WASM suspension machinery at all
++        "asyncify" | "classic" => link.extend([
++            "-sASYNCIFY=1".to_string(),
++            "-sASYNCIFY_STACK_SIZE=1048576".to_string(),
++        ]),
++        _ => link.extend(["-sJSPI".to_string(), "-sJSPI_EXPORTS=['uew_ctx_start']".to_string()]),
++    }
+     link.push(format!("-sEXPORTED_FUNCTIONS={}", exports.join(",")));
+     let lib = |n: &str| ["--js-library".to_string(), rt_web.join(n).to_string_lossy().into_owned()];
+     link.extend(lib("uew_host.js"));
+diff --git a/rustlift/src/bin/uewrecomp/link.rs b/rustlift/src/bin/uewrecomp/link.rs
+index dcfb3c6..a7d928e 100644
+--- a/rustlift/src/bin/uewrecomp/link.rs
++++ b/rustlift/src/bin/uewrecomp/link.rs
+@@ -46,7 +46,7 @@ pub fn skip_dlls() -> &'static Regex {
+     static R: OnceLock<Regex> = OnceLock::new();
+     R.get_or_init(|| {
+         Regex::new(
+-            r"(?i)(libcef|chrome_elf|libegl|libglesv2|d3dcompiler|gfsdk_aftermath|winpixeventruntime|dxgi|d3d1\d|d3d8|steam_api|nvtt|embree|tbb|libsndfile|ue4prereq|crashreport|unrealcefsubprocess|steamvr|openvr|oculus|libovr|xaudio2_\d|openimagedenoise|gfnruntimesdk|dbghelp|nvngx|^sl\.|libxess|libxell|amd_fidelityfx|ffx_|directml|crashpad|msquic|nvlowlatency|reflex|^api-ms-win-|^ext-ms-win-|^xinput[0-9]|^x3daudio|beclient|easyanticheat|gfesdk|^dsetup|^d3dx9_|^steamapiupdater|^cudart|^wxmsw|^eossdk-)",
++            r"(?i)(libcef|chrome_elf|libegl|libglesv2|d3dcompiler|gfsdk_aftermath|winpixeventruntime|dxgi|d3d1\d|d3d8|steam_api|nvtt|embree|tbb|libsndfile|ue4prereq|crashreport|unrealcefsubprocess|steamvr|openvr|oculus|libovr|xaudio2_\d|openimagedenoise|gfnruntimesdk|dbghelp|nvngx|^sl\.|libxess|libxell|amd_fidelityfx|ffx_|directml|crashpad|msquic|nvlowlatency|reflex|^api-ms-win-|^ext-ms-win-|^xinput[0-9]|^x3daudio|beclient|easyanticheat|gfesdk|^dsetup|^d3dx9_|^steamapiupdater|^cudart|^wxmsw|^eossdk-|^mss32(\.dll)?$)",
+         )
+         .unwrap()
+     })
+diff --git a/rustlift/src/bin/uewrecomp/main.rs b/rustlift/src/bin/uewrecomp/main.rs
+index 8f90394..af8b533 100644
+--- a/rustlift/src/bin/uewrecomp/main.rs
++++ b/rustlift/src/bin/uewrecomp/main.rs
+@@ -1,6 +1,7 @@
+ //! The recompile step: links a game exe with its DLLs into one guest image (image.bin), has uewlift lift every
+ //! function to C, and writes the tables the runtime starts from (gen/meta.c) and the coverage report.
+ //!   uewrecomp recompile <job.json>      job: exe, out, mem_mb, search[], extra[], system_dlls, runtime, stdcall_cache
++//!                                       plus optional external_functions{} and startup_patches{} for non-Unreal PEs
+ //!   uewrecomp refresh <gen dir> <runtime dir> <stdcall cache>   bind imports to runtime functions added since the lift
+ //!   uewrecomp game-dlls <exe> [--real-eos]   the DLLs a game ships that it may load, as JSON {root, dlls}
+ //! A job with "real_eos": true links the game's own EOS SDK instead of leaving it to the runtime's stand-in.
+@@ -79,6 +80,52 @@ fn thunk_line(n: &str) -> String {
+     format!("static void T_{n}(CPU* c) {{ if (rt_trace_on > 0) rt_trace_call(c, {}); hle_{n}(c); c->r[4] += 8; if (--rt_hle_budget < 0) rt_hle_tick(c); }}", c_str(n))
+ }
+ 
++/// Winsock 1.1 ordinals, from Wine's dlls/wsock32/wsock32.spec.  Nina imports
++/// wsock32.dll by number; the runtime implements the ws2_32 names.
++fn wsock_ordinal(n: u32) -> Option<&'static str> {
++    Some(match n {
++        1 => "accept", 2 => "bind", 3 => "closesocket", 4 => "connect", 5 => "getpeername",
++        6 => "getsockname", 7 => "getsockopt", 8 => "htonl", 9 => "htons", 10 => "inet_addr",
++        11 => "inet_ntoa", 12 => "ioctlsocket", 13 => "listen", 14 => "ntohl", 15 => "ntohs",
++        16 => "recv", 17 => "recvfrom", 18 => "select", 19 => "send", 20 => "sendto",
++        21 => "setsockopt", 22 => "shutdown", 23 => "socket", 51 => "gethostbyaddr",
++        52 => "gethostbyname", 53 => "getprotobyname", 54 => "getprotobynumber",
++        55 => "getservbyname", 56 => "getservbyport", 57 => "gethostname",
++        101 => "WSAAsyncSelect", 102 => "WSAAsyncGetHostByAddr", 103 => "WSAAsyncGetHostByName",
++        104 => "WSAAsyncGetProtoByNumber", 105 => "WSAAsyncGetProtoByName",
++        106 => "WSAAsyncGetServByPort", 107 => "WSAAsyncGetServByName", 108 => "WSACancelAsyncRequest",
++        109 => "WSASetBlockingHook", 110 => "WSAUnhookBlockingHook", 111 => "WSAGetLastError",
++        112 => "WSASetLastError", 113 => "WSACancelBlockingCall", 114 => "WSAIsBlocking",
++        115 => "WSAStartup", 116 => "WSACleanup", 151 => "__WSAFDIsSet",
++        _ => return None,
++    })
++}
++
++/// Map a PE import name to an implemented runtime HLE and, for decorated
++/// stdcall names (`_name@N`), the number of argument bytes the callee pops.
++fn hle_binding(dll: &str, name: &str, hle: &BTreeSet<String>) -> Option<(String, Option<u32>)> {
++    if hle.contains(name) {
++        return Some((name.to_string(), None));
++    }
++    if let Some((base, pops)) = name.strip_prefix('_').and_then(|s| s.rsplit_once('@')) {
++        if !base.is_empty() && !base.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
++            && pops.chars().all(|c| c.is_ascii_digit()) && hle.contains(base) {
++            return Some((base.to_string(), pops.parse().ok()));
++        }
++    }
++    if let Some(ord) = name.strip_prefix('#').and_then(|s| s.parse::<u32>().ok()) {
++        let d = dll.to_ascii_lowercase();
++        if d.contains("wsock32") || d.contains("ws2_32") {
++            if let Some(base) = wsock_ordinal(ord) {
++                if hle.contains(base) {
++                    return Some((base.to_string(), None));
++                }
++            }
++        }
++    }
++    None
++}
++
+ /// binds imports to runtime functions added since the lift, so a relink picks them up without lifting again
+ fn refresh_thunks(gen: &Path, runtime: &Path, sc: &mut stdcall::Stdcall) -> usize {
+     let meta = gen.join("meta.c");
+@@ -87,23 +134,72 @@ fn refresh_thunks(gen: &Path, runtime: &Path, sc: &mut stdcall::Stdcall) -> usiz
+     let have: HashSet<String> = Regex::new(r"(?m)^void hle_(\w+)\(CPU\*\);").unwrap().captures_iter(&text).map(|c| c[1].to_string()).collect();
+     let listed: HashSet<String> =
+         Regex::new(r#"(?m)^    \{\w+, "([^"]+)", "[^"]*", \w+\},"#).unwrap().captures_iter(&text).map(|c| c[1].to_string()).collect();
+-    let null_re = Regex::new(r#"(?m)^    \{NULL, "(\w+)", ("[^"]*"), NULL\},"#).unwrap();
+-    let new: BTreeSet<String> = null_re.captures_iter(&text).map(|c| c[1].to_string()).filter(|n| hle.contains(n) && !have.contains(n)).collect();
+-    let extra: BTreeSet<String> = hle.iter().filter(|n| !listed.contains(*n) && !have.contains(*n)).cloned().collect();
+-    if !text.contains("RT_G32") {
+-        text += "const int RT_G32 = 0;\nconst unsigned short rt_thunk_pops[] = {0};\n";
+-        if new.is_empty() && extra.is_empty() {
+-            write_if_changed(&meta, &text);
++    let null_re = Regex::new(r#"(?m)^    \{NULL, "([^"]+)", ("[^"]*"), NULL\},$"#).unwrap();
++    let thunk_re = Regex::new(r#"^\s*\{(\w+), "([^"]*)", "([^"]*)", (\w+)\},$"#).unwrap();
++
++    // Import names are not always C identifiers: mss32 uses `_AIL_startup@0`
++    // and wsock32 imports by ordinal (`#2`).  Resolve every current entry, not
++    // just the unresolved ones, so a second refresh still repairs stack pops.
++    let mut bindings: BTreeMap<(String, String), (String, Option<u32>)> = BTreeMap::new();
++    for line in text.lines() {
++        if let Some(c) = thunk_re.captures(line) {
++            let key = (c[3].to_string(), c[2].to_string());
++            if let Some(b) = hle_binding(&key.0, &key.1, &hle) {
++                bindings.insert(key, b);
++            }
+         }
+     }
+-    if new.is_empty() && extra.is_empty() {
+-        return 0;
++    let mut null_bindings: BTreeMap<(String, String), (String, Option<u32>)> = BTreeMap::new();
++    for c in null_re.captures_iter(&text) {
++        let key = (c[2].trim_matches('"').to_string(), c[1].to_string());
++        if let Some(b) = bindings.get(&key) {
++            null_bindings.insert(key, b.clone());
++        }
++    }
++    let bound: BTreeSet<String> = null_bindings.values().map(|(n, _)| n.clone()).collect();
++    let all_bound: BTreeSet<String> = bindings.values().map(|(n, _)| n.clone()).collect();
++    let new: BTreeSet<String> = bound.iter().filter(|n| !have.contains(*n)).cloned().collect();
++    let extra: BTreeSet<String> = hle.iter().filter(|n| !listed.contains(*n) && !have.contains(*n) && !all_bound.contains(*n)).cloned().collect();
++    if !text.contains("RT_G32") {
++        text += "const int RT_G32 = 0;\nconst unsigned short rt_thunk_pops[] = {0};\n";
+     }
+     text = null_re
+         .replace_all(&text, |c: &regex::Captures| {
+-            if new.contains(&c[1]) { format!("    {{hle_{0}, \"{0}\", {1}, T_{0}}},", &c[1], &c[2]) } else { c[0].to_string() }
++            let key = (c[2].trim_matches('"').to_string(), c[1].to_string());
++            match null_bindings.get(&key) {
++                Some((target, _)) => format!("    {{hle_{target}, \"{}\", {}, T_{target}}},", &c[1], &c[2]),
++                None => c[0].to_string(),
++            }
+         })
+         .into_owned();
++
++    // rt_thunk_pops is in thunk order; patch the entries we just bound before
++    // appending anything, so both arrays stay aligned.
++    let pops_re = Regex::new(r"(const unsigned short rt_thunk_pops\[\] = \{)([^}]*)(\};)").unwrap();
++    let mut pops: Vec<u32> = pops_re
++        .captures(&text)
++        .map(|c| c[2].split(',').filter_map(|x| x.trim().parse().ok()).collect())
++        .unwrap_or_default();
++    let mut idx = 0usize;
++    for line in text.lines() {
++        let Some(c) = thunk_re.captures(line) else { continue };
++        let key = (c[3].to_string(), c[2].to_string());
++        if let Some((target, explicit)) = bindings.get(&key) {
++            let p = match explicit {
++                Some(v) => *v,
++                None => {
++                    let dll = if key.0 == "hle" { "" } else { &key.0 };
++                    let lookup = if key.0.contains("wsock32") || key.0.contains("ws2_32") { "ws2_32.dll" } else { dll };
++                    sc.pops(lookup, target).unwrap_or(0)
++                }
++            };
++            if idx < pops.len() {
++                pops[idx] = p;
++            }
++        }
++        idx += 1;
++    }
++
+     // functions nothing imports, for GetProcAddress
+     if !extra.is_empty() {
+         let start = text.find("const Thunk rt_thunks[] = {").unwrap_or(0);
+@@ -114,12 +210,13 @@ fn refresh_thunks(gen: &Path, runtime: &Path, sc: &mut stdcall::Stdcall) -> usiz
+         text = cnt
+             .replace(&text, |c: &regex::Captures| format!("const size_t rt_thunk_count = {};", c[1].parse::<usize>().unwrap_or(0) + extra.len()))
+             .into_owned();
+-        if text.contains("const int RT_G32 = 1;") {
+-            let add: Vec<String> = extra.iter().map(|n| sc.pops("", n).unwrap_or(0).to_string()).collect();
+-            let pops = Regex::new(r"(const unsigned short rt_thunk_pops\[\] = \{[^}]*)\};").unwrap();
+-            text = pops.replace(&text, |c: &regex::Captures| format!("{}, {}}};", &c[1], add.join(", "))).into_owned();
++        for n in &extra {
++            pops.push(sc.pops("", n).unwrap_or(0));
+         }
+     }
++    let vals = pops.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
++    text = pops_re.replace(&text, |c: &regex::Captures| format!("{}{}{}", &c[1], vals, &c[3])).into_owned();
++
+     let all: BTreeSet<String> = new.union(&extra).cloned().collect();
+     let mut decl: String = all.iter().map(|n| format!("void hle_{n}(CPU*);\n")).collect();
+     for n in &all {
+@@ -165,11 +262,38 @@ fn steam_appid(exe: &Path) -> u64 {
+     0
+ }
+ 
++/// Nina extension: extra inputs may be a map keyed by module name or index; a
++/// plain array applies to the first (main) module.
++fn module_field<'a>(job: &'a Value, key: &str, name: &str, idx: usize) -> Option<&'a Value> {
++    let v = job.get(key)?;
++    if let Some(m) = v.as_object() {
++        m.get(name).or_else(|| m.get(&idx.to_string()))
++    } else if idx == 0 {
++        Some(v)
++    } else {
++        None
++    }
++}
++
++fn pairs_rva(v: Option<&Value>) -> Vec<(u64, u64)> {
++    v.and_then(|x| x.as_array())
++        .map(|a| a.iter().filter_map(|p| Some((p.get(0)?.as_u64()?, p.get(1)?.as_u64()?))).collect())
++        .unwrap_or_default()
++}
++
+ fn recompile(job: &Value) {
+     let s = |k: &str| job.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+     let paths = |k: &str| -> Vec<PathBuf> { job.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(PathBuf::from).collect()).unwrap_or_default() };
+     let (exe, out, runtime) = (PathBuf::from(s("exe")), PathBuf::from(s("out")), PathBuf::from(s("runtime")));
+     let mem_mb = job.get("mem_mb").and_then(|v| v.as_u64()).unwrap_or(1024);
++    // external_only: trust the supplied external_functions map completely and
++    // suppress uewlift's own PE scan (data pointers, relocs, table heuristics).
++    // Needed for VC6-era game binaries whose .text contains data that a generic
++    // scanner decodes as privileged x86 opcodes.
++    let external_only = job.get("external_only").and_then(|v| v.as_bool()).unwrap_or(false);
++    // Nina's generated code-unit maps store patch targets as RVAs because a
++    // DLL's original image base (0x10000000) differs from its linked base.
++    let patches_are_rva = job.get("startup_patches_are_rva").and_then(|v| v.as_bool()).unwrap_or(false);
+     let gen = out.join("gen");
+     std::fs::create_dir_all(&gen).unwrap_or_else(|e| die(&format!("{}: {e}", gen.display())));
+     let t0 = Instant::now();
+@@ -182,9 +306,19 @@ fn recompile(job: &Value) {
+     let images = lk.images();
+     let lo = lk.modules[0].base;
+     let mut span = vec![0u8; (lk.end - lo) as usize];
+-    for (m, img) in lk.modules.iter().zip(&images) {
++    for (idx, (m, img)) in lk.modules.iter().zip(&images).enumerate() {
+         let o = (m.base - lo) as usize;
+         span[o..o + img.len()].copy_from_slice(img);
++        // Applied after PE relocations/IAT writes, before uewlift reads image.bin.
++        for (site_rva, target) in pairs_rva(module_field(job, "startup_patches", &m.name, idx)) {
++            let off = site_rva as usize;
++            let target_va = if patches_are_rva { m.base.wrapping_add(target) } else { target };
++            if off + 4 <= img.len() {
++                span[o + off..o + off + 4].copy_from_slice(&(target_va as u32).to_le_bytes());
++            } else {
++                eprintln!("startup patch for {} at rva 0x{site_rva:x} is outside the image", m.name);
++            }
++        }
+     }
+     std::fs::write(out.join("image.bin"), &span).unwrap_or_else(|e| die(&format!("image.bin: {e}")));
+     drop(span);
+@@ -192,7 +326,7 @@ fn recompile(job: &Value) {
+ 
+     // the lift itself: uewlift, beside this tool
+     let mut mods = Vec::new();
+-    for m in &lk.modules {
++    for (idx, m) in lk.modules.iter().enumerate() {
+         let p = &m.pe;
+         let exports: Vec<u32> = p.exports.values().chain(p.exports_ord.values()).filter_map(|e| if let pe::Export::Rva(r) = e { Some(*r) } else { None }).collect();
+         let sj: Vec<u64> = if p.bits == 64 { p.imports.iter().filter(|i| SETJMP.contains(&i.name.as_str())).map(|i| m.base + i.iat_rva as u64).collect() } else { vec![] };
+@@ -202,11 +336,18 @@ fn recompile(job: &Value) {
+         } else {
+             Default::default()
+         };
++        let external = pairs_rva(module_field(job, "external_functions", &m.name, idx));
++        let mut functions: Vec<(u64, u64)> = if external_only { Vec::new() } else { p.functions.iter().map(|f| (f.0 as u64, f.1 as u64)).collect() };
++        functions.extend(external.iter().copied());
++        functions.sort_unstable();
++        functions.dedup();
+         mods.push(json!({
+             "eh_starts": eh_starts.iter().map(|(a, o)| json!([a, o])).collect::<Vec<_>>(), "eh_conts": eh_conts,
+             "base": m.base, "bits": p.bits, "image_size": p.image_size, "entry_rva": p.entry_rva,
+             "sections": p.sections.iter().map(|s| json!([s.rva, s.vsize, s.executable()])).collect::<Vec<_>>(),
+-            "functions": p.functions.iter().map(|f| json!([f.0, f.1])).collect::<Vec<_>>(),
++            "functions": functions.iter().map(|f| json!([f.0, f.1])).collect::<Vec<_>>(),
++            "external_only": external_only,
++            "allowed_roots": external.iter().map(|f| m.base + f.0).collect::<Vec<_>>(),
+             "unwind": p.unwind.keys().collect::<Vec<_>>(), "family": p.family.iter().map(|(b, r)| json!([b, r])).collect::<Vec<_>>(),
+             "exports": exports, "tls_callbacks": p.tls_callbacks, "relocs": p.relocs, "sj_slots": sj,
+         }));
+diff --git a/rustlift/src/bin/uewrecomp/stdcall.rs b/rustlift/src/bin/uewrecomp/stdcall.rs
+index 5c01b48..9d67b69 100644
+--- a/rustlift/src/bin/uewrecomp/stdcall.rs
++++ b/rustlift/src/bin/uewrecomp/stdcall.rs
+@@ -49,6 +49,13 @@ const KNOWN: &[(&str, u32)] = &[
+     ("RtlAddFunctionTable", 0), ("RtlDeleteFunctionTable", 0), ("RtlInstallFunctionTableCallback", 0), ("RtlLookupFunctionEntry", 0),
+     ("RtlVirtualUnwind", 0), ("RtlUnwindEx", 0), ("__C_specific_handler", 0), ("D3D12SerializeRootSignature", 0),
+     ("D3D12SerializeVersionedRootSignature", 0),
++    // Nina's Win32/gdi/DirectInput imports (not in SysWOW64 on Linux hosts).
++    ("DirectInputCreateA", 16), ("lstrcpyA", 8), ("OpenFile", 12), ("TextOutA", 20),
++    ("GetTextExtentPoint32A", 16), ("GetTextCharacterExtra", 4), ("SetTextCharacterExtra", 4),
++    ("AddFontResourceA", 4), ("RemoveFontResourceA", 4),
++    // Winsock 1.x names imported by ordinal from wsock32.dll.
++    ("getprotobyname", 4), ("getprotobynumber", 4), ("getservbyname", 8),
++    ("WSACancelBlockingCall", 0), ("WSAIsBlocking", 0), ("WSASetBlockingHook", 4), ("WSAUnhookBlockingHook", 0),
+ ];
+ 
+ fn documented(name: &str) -> Option<u32> {
+diff --git a/rustlift/src/main.rs b/rustlift/src/main.rs
+index 9f48ffb..8bd9d18 100644
+--- a/rustlift/src/main.rs
++++ b/rustlift/src/main.rs
+@@ -99,6 +99,8 @@ fn main() {
+             sections: m["sections"].as_array().unwrap().iter()
+                 .map(|x| (x[0].as_u64().unwrap(), x[1].as_u64().unwrap(), x[2].as_bool().unwrap())).collect(),
+             functions: pairs(&m["functions"]),
++            external_only: m.get("external_only").and_then(|v| v.as_bool()).unwrap_or(false),
++            allowed_roots: m.get("allowed_roots").map(arr_u64).unwrap_or_default().into_iter().collect(),
+             unwind: arr_u64(&m["unwind"]).into_iter().collect(),
+             family: pairs(&m["family"]).into_iter().collect(),
+             exports: arr_u64(&m["exports"]),
+diff --git a/rustlift/src/prog.rs b/rustlift/src/prog.rs
+index 2f99dab..a8260d2 100644
+--- a/rustlift/src/prog.rs
++++ b/rustlift/src/prog.rs
+@@ -12,6 +12,10 @@ pub struct Module {
+     pub entry_rva: u64,
+     pub sections: Vec<(u64, u64, bool)>,
+     pub functions: Vec<(u64, u64)>,
++    /// Trust only the caller-supplied function map: no PE scan/data-pointer heuristics.
++    pub external_only: bool,
++    /// Exact guest VAs that may become lift roots when external_only is set.
++    pub allowed_roots: HashSet<u64>,
+     pub unwind: HashSet<u64>,
+     pub family: HashMap<u64, u64>,
+     pub exports: Vec<u64>,
+@@ -418,14 +422,20 @@ impl Program {
+                 self.roots.insert(base + rva);
+             }
+         }
+-        for rva in self.m.relocs.clone() {
+-            let v = self.rd_ptr(rva);
+-            if self.in_code(v) && (!self.in_code(base + rva) || self.code_table_target(rva, v)) {
+-                self.roots.insert(v);
++        if !self.m.external_only {
++            for rva in self.m.relocs.clone() {
++                let v = self.rd_ptr(rva);
++                if self.in_code(v) && (!self.in_code(base + rva) || self.code_table_target(rva, v)) {
++                    self.roots.insert(v);
++                }
++            }
++            if self.m.bits == 32 {
++                self.data_pointers();
+             }
+         }
+-        if self.m.bits == 32 {
+-            self.data_pointers();
++        if self.m.external_only {
++            let allowed = self.m.allowed_roots.clone();
++            self.roots.retain(|r| allowed.contains(r));
+         }
+         let mut s: Vec<u64> = self.roots.iter().copied().collect();
+         s.sort();
+@@ -440,7 +450,7 @@ impl Program {
+             let (labels, extra) = self.scan(&mut cache, r);
+             self.set_block(r, labels);
+             for t in extra {
+-                if !self.roots.contains(&t) {
++                if !self.roots.contains(&t) && self.root_allowed(t) {
+                     self.roots.insert(t);
+                     self.insort(t);
+                     work.push(t);
+@@ -457,7 +467,7 @@ impl Program {
+                 let (labels, extra) = self.scan(&mut cache, r);
+                 self.set_block(r, labels);
+                 for t in extra {
+-                    if !self.roots.contains(&t) {
++                    if !self.roots.contains(&t) && self.root_allowed(t) {
+                         work.push(t);
+                     }
+                 }
+@@ -474,7 +484,7 @@ impl Program {
+                 let (labels, extra) = self.scan(&mut cache, r);
+                 self.set_block(r, labels);
+                 for t in extra {
+-                    if !self.roots.contains(&t) {
++                    if !self.roots.contains(&t) && self.root_allowed(t) {
+                         work.push(t);
+                     }
+                 }
+@@ -482,6 +492,12 @@ impl Program {
+         }
+     }
+ 
++    /// In external_only mode a discovered edge may only become a root if it is
++    /// one of the exact function starts supplied by the caller.
++    fn root_allowed(&self, t: u64) -> bool {
++        !self.m.external_only || self.m.allowed_roots.contains(&t)
++    }
++
+     fn set_block(&mut self, r: u64, labels: BTreeSet<u64>) {
+         if self.blocks.insert(r, labels).is_none() {
+             self.order.push(r);
+diff --git a/runtime/hle_nina.c b/runtime/hle_nina.c
+new file mode 100644
+index 0000000..af9f84c
+--- /dev/null
++++ b/runtime/hle_nina.c
+@@ -0,0 +1,3428 @@
++/*
++ * Nina-specific high-level emulation for imports the shipped Windows DLLs
++ * provide but the browser build does not.  Mirrors the no-op behaviour of the
++ * native Linux shim in ../linuxport/lt_re/linux/{mss.c,u32.c,dinput.c} enough
++ * for the lifted engine to boot.  AIL samples/streams are decoded to PCM and
++ * mixed into the browser's audio output; see the mss32 section below.
++ *
++ * Import names in the PE are decorated (_AIL_startup@0).  uewrecomp refresh
++ * maps them to these undecorated C symbols and supplies the documented
++ * stdcall pops from stdcall32.json.
++ */
++#include "host.h"
++#include "sched.h"
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#if defined(__EMSCRIPTEN__) && defined(UEW_WEB_GPU)
++#include "gpu.h"
++#include <GLES3/gl3.h>
++#include <emscripten.h>
++#include <emscripten/html5.h>
++#include <emscripten/em_asm.h>
++/* Engine surfaces are X8R8G8B8 in memory (BGRA byte order).  WebGL2 does not
++ * require BGRA texture support, so upload them as RGBA bytes and swizzle in
++ * the fragment shader instead. */
++GpuBackend* gpu_gl_backend(void);
++#define NR_WEBGL 1
++
++/* The page paints ImageBitmaps posted by the worker.  A WebGL draw into an
++ * OffscreenCanvas is not guaranteed to be committed while the worker's event
++ * loop is blocked inside WASM, so present() copies the finished RGBA frame
++ * into an ImageBitmap and sends it to the page instead. */
++EM_JS(void, uew_js_present_bitmap, (const uint8_t* rgba, int w, int h), {
++    const width = w | 0, height = h | 0;
++    const n = width * height * 4;
++    if (!n || !Module.uewPresent) return;
++    const px = HEAPU8.slice(rgba, rgba + n);
++    const c = Module.uewPresentCanvas || (Module.uewPresentCanvas = new OffscreenCanvas(width, height));
++    if (c.width !== width || c.height !== height) { c.width = width; c.height = height; }
++    const ctx = c.getContext("2d");
++    if (!ctx) return;
++    ctx.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), width, height), 0, 0);
++    const bitmap = c.transferToImageBitmap();
++    if (bitmap) Module.uewPresent(bitmap);
++});
++#else
++#define NR_WEBGL 0
++#endif
++
++/* DirectInputCreateA has the same object model as the runtime's DirectInput8; reorder its out pointer. */
++void hle_DirectInput8Create(CPU* c);
++void hle_CreateFileA(CPU* c);
++HLE(DirectInputCreateA)
++{
++    uint64_t out = A3;
++    R(8) = 0;       /* DirectInput8Create: no IID */
++    R(9) = out;     /* DirectInput8Create: ppv out */
++    hle_DirectInput8Create(c);
++}
++
++/* kernel32!lstrcpyA */
++HLE(lstrcpyA)
++{
++    if (!A1 || !A2) { RET(A1); return; }
++    const char* s = GSTR(A2);
++    memcpy(G2H(A1), s, strlen(s) + 1);
++    RET(A1);
++}
++
++/* OFSTRUCT is 136 bytes: cbFileInfo at 0, szPathName at 8.  CreateFileA does
++ * the real VFS work; OpenFile only chooses access/disposition from OF_* flags. */
++HLE(OpenFile)
++{
++    uint64_t of = A2;
++    uint32_t style = (uint32_t)A3;
++    if (of) {
++        uint8_t* dst = (uint8_t*)G2H(of);
++        memset(dst, 0, 136);
++        dst[0] = 136;
++        const char* name = GSTR(A1);
++        size_t n = strlen(name);
++        if (n > 127) n = 127;
++        memcpy(dst + 8, name, n);
++    }
++    A2 = (style & 2) ? 0xC0000000u : ((style & 1) ? 0x40000000u : 0x80000000u);
++    A3 = 3;                 /* FILE_SHARE_READ | FILE_SHARE_WRITE */
++    A4 = 0;                 /* lpSecurityAttributes */
++    ST64(R(4) + 8ull * 5, (style & 0x1000) ? 2u : 3u);  /* OF_CREATE vs OF_OPEN */
++    ST64(R(4) + 8ull * 6, 0);
++    hle_CreateFileA(c);
++}
++
++/* gdi32 text/font calls: metrics only, no host drawing surface */
++HLE(TextOutA) { RET(1); }
++HLE(GetTextExtentPoint32A)
++{
++    if (A4) { ST32(A4, 8 * (uint32_t)A3); ST32(A4 + 4, 16); }
++    RET(1);
++}
++HLE(GetTextCharacterExtra) { RET(0); }
++HLE(SetTextCharacterExtra) { RET(0); }
++HLE(AddFontResourceA) { RET(1); }
++HLE(RemoveFontResourceA) { RET(1); }
++
++/* Miles 32.dll: real PCM output.  The engine's samples and streams are
++ * decoded into 16-bit PCM here and mixed by a scheduler thread into the
++ * browser AudioWorklet via host_audio_write().  Handle values are small guest
++ * blocks carrying a magic and a slot index, like the native shim's pointers.
++ *
++ * The native Linux shim in ../linuxport/lt_re/linux/mss.c supplied the exact
++ * AILSOUNDINFO layout, status/format constants and IMA ADPCM tables used here.
++ */
++enum {
++    MSS_MAX_2D = 64, MSS_MAX_3D = 64, MSS_MAX_STREAMS = 8,
++    MSS_RATE = 44100, MSS_PASS = 441, MSS_MIX_MAX = 8192,
++    SMP_FREE = 0x0001, SMP_DONE = 0x0002, SMP_PLAYING = 0x0004, SMP_STOPPED = 0x0008,
++    WAVE_FORMAT_PCM = 1, WAVE_FORMAT_IMA_ADPCM = 0x0011,
++    DIG_F_MONO_8 = 0x0000, DIG_F_MONO_16 = 0x0001, DIG_F_STEREO_8 = 0x0002, DIG_F_STEREO_16 = 0x0003
++};
++#define MSS_HANDLE_DRIVER   0x4D535301u
++#define MSS_HANDLE_3DPROV   0x4D535302u
++#define MSS_HANDLE_LISTENER 0x4D535303u
++#define MSS_MAGIC_2D        0x4E533244u
++#define MSS_MAGIC_3D        0x4E533344u
++#define MSS_MAGIC_STREAM    0x4E535354u
++#define MSS_MAX_BYTES       (128u * 1024u * 1024u)
++
++typedef struct {
++    int allocated;
++    uint32_t status;
++    int16_t* pcm;
++    uint32_t frames;
++    int channels, bits, rate;
++    double pos, loop_start, loop_end;
++    int volume, pan, loop_count, loops_done;
++    int seek_set;
++    uint8_t* raw;
++    uint32_t raw_len, raw_format, raw_block;
++    int32_t user_data[8];
++} NinaSample;
++
++typedef struct {
++    int allocated;
++    uint32_t status;
++    int16_t* pcm;
++    uint32_t frames;
++    int channels, rate;
++    double pos, loop_start, loop_end;
++    int volume, loop_count, loops_done;
++    int seek_set;
++    float x, y, z, vx, vy, vz;
++    float min_dist, max_dist, occlusion, obstruction, effects;
++    int32_t user_data[8];
++} NinaSample3D;
++
++typedef struct {
++    int allocated;
++    uint32_t status;
++    int16_t* pcm;
++    uint32_t frames;
++    int channels, rate;
++    double pos, loop_start, loop_end;
++    int volume, pan, loop_count, loops_done;
++    int seek_set;
++    int32_t user_data[8];
++} NinaStream;
++
++static NinaSample g_smp2d[MSS_MAX_2D];
++static NinaSample3D g_smp3d[MSS_MAX_3D];
++static NinaStream g_streams[MSS_MAX_STREAMS];
++static int nina_pref[64], nina_room_type, mss_master_vol = 127;
++static int mss_open, mss_paused, mss_lock_depth, mss_started;
++static int mss_rate = MSS_RATE;
++static float lis_x, lis_y, lis_z, lis_fx, lis_fy = 1.0f, lis_fz = 1.0f;
++static float lis_ux, lis_uy = 1.0f, lis_uz, lis_vx, lis_vy, lis_vz;
++static int32_t lis_user_data[8];
++
++static uint16_t mss_rd16(const uint8_t* p) { return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8)); }
++static uint32_t mss_rd32(const uint8_t* p)
++{
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++static uint32_t mss_f32_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static void mss_store_f32(uint64_t p, float f) { if (p) ST32(p, mss_f32_bits(f)); }
++
++static const int ima_index_table[16] = {
++    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
++};
++static const int ima_step_table[89] = {
++     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
++    34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
++   157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
++   724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499,
++  2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
++  9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
++  27086, 29794, 32767
++};
++
++static int16_t mss_ima_nibble(int nibble, int* predictor, int* step_idx)
++{
++    int step = ima_step_table[*step_idx];
++    int diff = step >> 3;
++    if (nibble & 1) diff += step >> 2;
++    if (nibble & 2) diff += step >> 1;
++    if (nibble & 4) diff += step;
++    if (nibble & 8) diff = -diff;
++    *predictor += diff;
++    if (*predictor > 32767) *predictor = 32767;
++    if (*predictor < -32768) *predictor = -32768;
++    *step_idx += ima_index_table[nibble & 15];
++    if (*step_idx < 0) *step_idx = 0;
++    if (*step_idx > 88) *step_idx = 88;
++    return (int16_t)*predictor;
++}
++
++static int16_t* mss_decode_ima(const uint8_t* src, uint32_t len, int channels, uint32_t block_align, uint32_t* out_frames)
++{
++    if (!src || len < 4 || channels < 1 || channels > 2) return NULL;
++    if (block_align < (uint32_t)(4 * channels)) block_align = (uint32_t)(4 * channels);
++    uint32_t blocks = len / block_align;
++    if (!blocks) return NULL;
++    uint32_t data_bytes = block_align - 4u * (uint32_t)channels;
++    uint32_t frames_per_block = 1u + (data_bytes * 2u) / (uint32_t)channels;
++    uint64_t total = (uint64_t)blocks * frames_per_block;
++    if (!total || total > MSS_MAX_BYTES / 2u) return NULL;
++    int16_t* out = (int16_t*)malloc((size_t)total * (size_t)channels * sizeof(int16_t));
++    if (!out) return NULL;
++
++    uint32_t pos = 0;
++    for (uint32_t b = 0; b < blocks; b++) {
++        const uint8_t* blk = src + (uint64_t)b * block_align;
++        if (channels == 1) {
++            int pred = (int)(int16_t)mss_rd16(blk);
++            int idx = blk[2] <= 88 ? blk[2] : 88;
++            out[pos++] = (int16_t)pred;
++            for (uint32_t i = 4; i < block_align && pos < total; i++) {
++                out[pos++] = mss_ima_nibble(blk[i] & 15, &pred, &idx);
++                if (pos < total) out[pos++] = mss_ima_nibble(blk[i] >> 4, &pred, &idx);
++            }
++        } else {
++            int pred_l = (int)(int16_t)mss_rd16(blk), pred_r = (int)(int16_t)mss_rd16(blk + 4);
++            int idx_l = blk[2] <= 88 ? blk[2] : 88, idx_r = blk[6] <= 88 ? blk[6] : 88;
++            if (pos + 1 < total * 2u) { out[pos++] = (int16_t)pred_l; out[pos++] = (int16_t)pred_r; }
++            const uint8_t* p = blk + 8;
++            uint32_t rem = block_align - 8u;
++            while (rem >= 8 && pos + 4u <= total * 2u) {
++                for (int w = 0; w < 4; w++) {
++                    uint8_t bl = p[w], br = p[w + 4];
++                    out[pos++] = mss_ima_nibble(bl & 15, &pred_l, &idx_l);
++                    out[pos++] = mss_ima_nibble(br & 15, &pred_r, &idx_r);
++                    out[pos++] = mss_ima_nibble(bl >> 4, &pred_l, &idx_l);
++                    out[pos++] = mss_ima_nibble(br >> 4, &pred_r, &idx_r);
++                }
++                p += 8;
++                rem -= 8;
++            }
++        }
++    }
++    *out_frames = pos / (uint32_t)channels;
++    return out;
++}
++
++static int16_t* mss_decode_to_pcm16(uint32_t format, const uint8_t* data, uint32_t len,
++                                    int channels, int bits, uint32_t block_align, uint32_t* out_frames)
++{
++    if (!data || !len || channels < 1 || channels > 2 || len > MSS_MAX_BYTES) return NULL;
++    if (format == WAVE_FORMAT_IMA_ADPCM)
++        return mss_decode_ima(data, len, channels, block_align, out_frames);
++    if (format != WAVE_FORMAT_PCM) return NULL;
++    if (bits == 8) {
++        uint32_t n = len / (uint32_t)channels;
++        if (!n) return NULL;
++        int16_t* pcm = (int16_t*)malloc((size_t)n * (size_t)channels * sizeof(int16_t));
++        if (!pcm) return NULL;
++        for (uint32_t i = 0; i < n * (uint32_t)channels; i++)
++            pcm[i] = (int16_t)(((int)data[i] - 128) << 8);
++        *out_frames = n;
++        return pcm;
++    }
++    if (bits == 16) {
++        uint32_t n = len / (2u * (uint32_t)channels);
++        if (!n) return NULL;
++        int16_t* pcm = (int16_t*)malloc((size_t)n * (size_t)channels * sizeof(int16_t));
++        if (!pcm) return NULL;
++        memcpy(pcm, data, (size_t)n * (size_t)channels * sizeof(int16_t));
++        *out_frames = n;
++        return pcm;
++    }
++    return NULL;
++}
++
++static int16_t* mss_parse_wav(const uint8_t* buf, uint32_t len, int* out_rate, int* out_channels, uint32_t* out_frames)
++{
++    if (!buf || len < 44 || memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "WAVE", 4)) return NULL;
++    uint16_t tag = 0, channels = 0, block_align = 0, bits = 0;
++    uint32_t rate = 0;
++    const uint8_t* data = NULL;
++    uint32_t data_len = 0, pos = 12;
++    while (pos + 8 <= len) {
++        const uint8_t* chunk = buf + pos;
++        uint32_t sz = mss_rd32(chunk + 4);
++        pos += 8;
++        if (sz > len - pos) sz = len - pos;
++        if (!memcmp(chunk, "fmt ", 4) && sz >= 16) {
++            tag = mss_rd16(chunk + 8);
++            channels = mss_rd16(chunk + 10);
++            rate = mss_rd32(chunk + 12);
++            block_align = mss_rd16(chunk + 20);
++            bits = mss_rd16(chunk + 22);
++        } else if (!memcmp(chunk, "data", 4)) {
++            data = chunk + 8;
++            data_len = sz;
++        }
++        pos += (sz + 1u) & ~1u;
++    }
++    if (!data || !data_len || !channels || !rate) return NULL;
++    *out_rate = (int)rate;
++    *out_channels = (int)channels;
++    return mss_decode_to_pcm16(tag, data, data_len, channels, bits, block_align, out_frames);
++}
++
++static uint64_t mss_handle_new(uint32_t magic, uint32_t index)
++{
++    uint64_t h = g_calloc(8);
++    if (!h) return 0;
++    ST32(h, magic);
++    ST32(h + 4, index);
++    return h;
++}
++
++static int mss_handle_index(uint64_t h, uint32_t magic, int max)
++{
++    if (!h || (uint32_t)LD32(h) != magic) return -1;
++    uint32_t i = (uint32_t)LD32(h + 4);
++    return i < (uint32_t)max ? (int)i : -1;
++}
++
++static int mss_clamp127(int v) { return v < 0 ? 0 : v > 127 ? 127 : v; }
++
++static void mss_release_all(void)
++{
++    for (int i = 0; i < MSS_MAX_2D; i++) { free(g_smp2d[i].pcm); free(g_smp2d[i].raw); }
++    for (int i = 0; i < MSS_MAX_3D; i++) free(g_smp3d[i].pcm);
++    for (int i = 0; i < MSS_MAX_STREAMS; i++) free(g_streams[i].pcm);
++    memset(g_smp2d, 0, sizeof g_smp2d);
++    memset(g_smp3d, 0, sizeof g_smp3d);
++    memset(g_streams, 0, sizeof g_streams);
++    memset(nina_pref, 0, sizeof nina_pref);
++    memset(lis_user_data, 0, sizeof lis_user_data);
++    nina_room_type = 0;
++    mss_master_vol = 127;
++    lis_x = lis_y = lis_z = 0;
++    lis_fx = 0; lis_fy = 1; lis_fz = 1;
++    lis_ux = 1; lis_uy = lis_uz = 0;
++    lis_vx = lis_vy = lis_vz = 0;
++}
++
++static void mss_defaults(void* v)
++{
++    uint8_t* p = (uint8_t*)v;
++    ST32((uint64_t)(uintptr_t)(p + 4), SMP_DONE);
++    /* The remaining fields are set by the callers; this only clears status. */
++}
++
++static void mss_rebuild_sample(NinaSample* s)
++{
++    if (!s->raw || !s->raw_len) return;
++    uint32_t frames = 0;
++    int16_t* pcm = mss_decode_to_pcm16(s->raw_format, s->raw, s->raw_len, s->channels,
++                                       s->bits, s->raw_block, &frames);
++    if (!pcm) return;
++    free(s->pcm);
++    s->pcm = pcm;
++    s->frames = frames;
++    s->pos = 0;
++    s->loops_done = 0;
++    s->seek_set = 0;
++}
++
++/* One resampled, panning pass into the stereo output buffer.  Returns 0 when a
++ * finite-length voice reached its loop limit, so the caller can set SMP_DONE. */
++static int mss_mix_voice(float* out, int out_frames, const int16_t* pcm, uint32_t total,
++                         int channels, int rate, double* position, double loop_start,
++                         double loop_end, int loop_count, int* loops_done, float gl, float gr)
++{
++    if (!pcm || !total || !rate || *position < 0) return 1;
++    double end = loop_end > loop_start && loop_end <= (double)total ? loop_end : (double)total;
++    double start = loop_start >= 0 && loop_start < end ? loop_start : 0;
++    if (end <= start) return 1;
++    double step = (double)rate / (double)mss_rate;
++    double pos = *position;
++    for (int i = 0; i < out_frames; i++) {
++        if (pos >= end) {
++            (*loops_done)++;
++            if (loop_count == 0 || *loops_done < loop_count)
++                pos = start + fmod(pos - start, end - start);
++            else {
++                *position = pos;
++                return 0;
++            }
++        }
++        uint32_t idx = (uint32_t)pos;
++        uint32_t idx2 = idx + 1u < (uint32_t)end ? idx + 1u : (uint32_t)end - 1u;
++        float frac = (float)(pos - (double)idx);
++        float sl, sr;
++        if (channels == 1) {
++            float s = (float)pcm[idx] * (1.0f - frac) + (float)pcm[idx2] * frac;
++            sl = sr = s;
++        } else {
++            sl = (float)pcm[idx * 2u] * (1.0f - frac) + (float)pcm[idx2 * 2u] * frac;
++            sr = (float)pcm[idx * 2u + 1u] * (1.0f - frac) + (float)pcm[idx2 * 2u + 1u] * frac;
++        }
++        /* PCM is signed 16-bit; normalize before mixing or every loud sample
++         * hits the ±1.0 output clamp and the result is harsh clipping. */
++        out[i * 2] += sl * gl * (1.0f / 32768.0f);
++        out[i * 2 + 1] += sr * gr * (1.0f / 32768.0f);
++        pos += step;
++    }
++    *position = pos;
++    return 1;
++}
++
++static float mss_out[MSS_MIX_MAX * 2];
++static int mss_active_2d, mss_active_3d, mss_active_streams;
++
++/* The no-async tick has no timer: it runs when the guest reaches a back edge.
++ * Produce as many frames as actually elapsed so the page worklet is not starved
++ * when the guest is busy for more than one 10 ms pass between ticks. */
++static void mss_mix_pass_n(int frames)
++{
++    if (frames < 1) return;
++    if (frames > MSS_MIX_MAX) frames = MSS_MIX_MAX;
++    memset(mss_out, 0, (size_t)frames * 2u * sizeof(float));
++    float master = (float)mss_master_vol / 127.0f;
++    mss_active_2d = mss_active_3d = mss_active_streams = 0;
++
++    for (int i = 0; i < MSS_MAX_2D; i++) {
++        NinaSample* s = &g_smp2d[i];
++        if (!s->allocated || s->status != SMP_PLAYING || !s->pcm) continue;
++        mss_active_2d++;
++        float vol = master * ((float)s->volume / 127.0f);
++        float pan = (float)s->pan / 127.0f;
++        float gl = vol * (pan <= 0.5f ? 1.0f : (1.0f - pan) * 2.0f);
++        float gr = vol * (pan >= 0.5f ? 1.0f : pan * 2.0f);
++        if (!mss_mix_voice(mss_out, frames, s->pcm, s->frames, s->channels, s->rate,
++                           &s->pos, s->loop_start, s->loop_end, s->loop_count, &s->loops_done, gl, gr))
++            s->status = SMP_DONE;
++    }
++
++    float rx = lis_uy * lis_fz - lis_uz * lis_fy;
++    float ry = lis_uz * lis_fx - lis_ux * lis_fz;
++    float rz = lis_ux * lis_fy - lis_uy * lis_fx;
++    float rlen = sqrtf(rx * rx + ry * ry + rz * rz);
++    if (rlen > 1e-5f) { rx /= rlen; ry /= rlen; rz /= rlen; }
++    else { rx = 1; ry = rz = 0; }
++
++    for (int i = 0; i < MSS_MAX_3D; i++) {
++        NinaSample3D* s = &g_smp3d[i];
++        if (!s->allocated || s->status != SMP_PLAYING || !s->pcm) continue;
++        mss_active_3d++;
++        float dx = s->x - lis_x, dy = s->y - lis_y, dz = s->z - lis_z;
++        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
++        float min_d = s->min_dist > 0 ? s->min_dist : 100.0f;
++        float max_d = s->max_dist > min_d ? s->max_dist : min_d + 2000.0f;
++        float atten = 1.0f;
++        if (dist >= max_d) atten = 0.0f;
++        else if (dist > min_d) atten = 1.0f - (dist - min_d) / (max_d - min_d);
++        float pan = 0.5f;
++        if (dist > 1e-4f) {
++            float dot = (dx * rx + dy * ry + dz * rz) / dist;
++            pan = dot < -1 ? 0 : dot > 1 ? 1 : 0.5f + 0.5f * dot;
++        }
++        float vol = master * ((float)s->volume / 127.0f) * atten;
++        float gl = vol * (pan <= 0.5f ? 1.0f : (1.0f - pan) * 2.0f);
++        float gr = vol * (pan >= 0.5f ? 1.0f : pan * 2.0f);
++        if (!mss_mix_voice(mss_out, frames, s->pcm, s->frames, s->channels, s->rate,
++                           &s->pos, s->loop_start, s->loop_end, s->loop_count, &s->loops_done, gl, gr))
++            s->status = SMP_DONE;
++    }
++
++    for (int i = 0; i < MSS_MAX_STREAMS; i++) {
++        NinaStream* s = &g_streams[i];
++        if (!s->allocated || s->status != SMP_PLAYING || !s->pcm) continue;
++        mss_active_streams++;
++        float vol = s->volume > 0 ? sqrtf((float)s->volume / 127.0f) : 0.0f;
++        /* cshell mixes MENULOOP.WAV at only 8-9/127; the native shim boosts it. */
++        if (s->volume > 0 && s->frames == 509953 && s->rate == 44100 && s->channels == 2)
++            vol = vol * 3.2f > 1.0f ? 1.0f : vol * 3.2f;
++        vol *= master;
++        float pan = (float)s->pan / 127.0f;
++        float gl = vol * (pan <= 0.5f ? 1.0f : (1.0f - pan) * 2.0f);
++        float gr = vol * (pan >= 0.5f ? 1.0f : pan * 2.0f);
++        if (!mss_mix_voice(mss_out, frames, s->pcm, s->frames, s->channels, s->rate,
++                           &s->pos, s->loop_start, s->loop_end, s->loop_count, &s->loops_done, gl, gr))
++            s->status = SMP_DONE;
++    }
++
++    for (int i = 0; i < frames * 2; i++) {
++        float v = mss_out[i];
++        mss_out[i] = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
++    }
++    host_audio_write(mss_out, frames);
++}
++static void mss_mix_pass(void) { mss_mix_pass_n(MSS_PASS); }
++
++static void mss_mix_loop(CPU* c)
++{
++    sched_set_prio();
++    uint64_t window = 0, last = 0;
++    int underruns = 0, reports = 0;
++    float peak = 0;
++    for (;;) {
++        if (!mss_open || mss_paused || mss_lock_depth) { sched_sleep(c, 5); continue; }
++        int queued = host_audio_queued();
++        if (queued > mss_rate / 10) { sched_sleep(c, 5); continue; }
++        if (last && queued <= 0) underruns++;
++        mss_mix_pass();
++        for (int i = 0; i < MSS_PASS * 2; i++) {
++            float v = fabsf(mss_out[i]);
++            if (v > peak) peak = v;
++        }
++        last = host_ticks_ns();
++        if (!window) window = last;
++        if (last - window > 10000000000ull) {
++            if (reports++ < 6) host_log("[mss32] last 10 s: peak %.3f, %d underruns, voices %d/%d, streams %d",
++                                        peak, underruns, mss_active_2d, mss_active_3d, mss_active_streams);
++            peak = 0; underruns = 0; window = last;
++        }
++        sched_sleep(c, 5);
++    }
++}
++
++static void mss_log_active(void)
++{
++    int shown = 0;
++    for (int i = 0; i < MSS_MAX_2D && shown < 4; i++) {
++        NinaSample* s = &g_smp2d[i];
++        if (!s->allocated || s->status != SMP_PLAYING) continue;
++        host_log("[mss32] active 2D %d: %d Hz/%d ch, vol %d, %u frames, pos %.0f",
++                 i, s->rate, s->channels, s->volume, s->frames, s->pos);
++        shown++;
++    }
++    for (int i = 0; i < MSS_MAX_3D && shown < 6; i++) {
++        NinaSample3D* s = &g_smp3d[i];
++        if (!s->allocated || s->status != SMP_PLAYING) continue;
++        host_log("[mss32] active 3D %d: %d Hz/%d ch, vol %d, %u frames, pos %.0f",
++                 i, s->rate, s->channels, s->volume, s->frames, s->pos);
++        shown++;
++    }
++    for (int i = 0; i < MSS_MAX_STREAMS && shown < 8; i++) {
++        NinaStream* s = &g_streams[i];
++        if (!s->allocated || s->status != SMP_PLAYING) continue;
++        host_log("[mss32] active stream %d: %d Hz/%d ch, vol %d, %u frames, pos %.0f, status %u",
++                 i, s->rate, s->channels, s->volume, s->frames, s->pos, s->status);
++        shown++;
++    }
++}
++
++/* UEW_NO_ASYNC builds cannot create a host coroutine, so sched_create() cannot
++ * start mss_mix_loop.  The synchronous worker's back-edge tick calls this
++ * instead.  It produces audio by wall-clock, not one pass per guest back edge:
++ * the guest can spend 20+ ms off the tick path, which used to starve the ring. */
++void nr_mss_tick(void)
++{
++    static uint64_t last_poll, last_produced, window;
++    static int underruns, reports, logged;
++    static float peak;
++    uint64_t now = host_ticks_ns();
++    if (!last_poll) { last_poll = now; last_produced = now; }
++    if (now - last_poll < 1000000ull) return;
++    last_poll = now;
++    if (!mss_open || mss_paused || mss_lock_depth) { last_produced = now; return; }
++    int queued = host_audio_queued();
++    if (queued > mss_rate / 5) { last_produced = now; return; }
++    if (!logged) {
++        logged = 1;
++        host_log("[mss32] main-thread PCM mixer active (wall-clock rate %d Hz)", mss_rate);
++    }
++    if (window && queued <= 0) underruns++;
++
++    uint64_t elapsed_ns = now - last_produced;
++    last_produced = now;
++    int consumed = (int)((elapsed_ns * (uint64_t)mss_rate) / 1000000000ull);
++    int target = mss_rate / 50;                 /* keep ~20 ms buffered */
++    int need = consumed + target - queued;
++    if (need < 0) need = 0;
++    if (need > MSS_MIX_MAX) need = MSS_MIX_MAX;
++    if (need > 0) {
++        mss_mix_pass_n(need);
++        for (int i = 0; i < need * 2; i++) {
++            float v = fabsf(mss_out[i]);
++            if (v > peak) peak = v;
++        }
++    }
++    if (!window) window = now;
++    if (now - window > 10000000000ull) {
++        if (reports++ < 6) {
++            host_log("[mss32] last 10 s: peak %.3f, %d underruns, voices %d/%d, streams %d",
++                     peak, underruns, mss_active_2d, mss_active_3d, mss_active_streams);
++            mss_log_active();
++        }
++        peak = 0; underruns = 0; window = now;
++    }
++}
++
++static uint64_t mss_call(CPU* c, const char* name, int n, const uint64_t* args)
++{
++    uint64_t fn = rt_thunk_by_name(name);
++    return fn ? rt_invoke(c, fn, n, args) : (uint64_t)-1;
++}
++
++static uint32_t mss_seek_handle(CPU* c, uint64_t h, int32_t delta, uint32_t method)
++{
++    uint64_t a[4] = { h, (uint32_t)delta, 0, method };
++    return (uint32_t)mss_call(c, "SetFilePointer", 4, a);
++}
++
++static int mss_read_handle(CPU* c, uint64_t h, uint64_t buf, uint32_t len, uint32_t* got)
++{
++    uint64_t gotp = g_calloc(4);
++    if (!gotp) return 0;
++    uint64_t a[5] = { h, buf, len, gotp, 0 };
++    uint64_t ok = mss_call(c, "ReadFile", 5, a);
++    *got = (uint32_t)LD32(gotp);
++    g_free(gotp);
++    return (uint32_t)ok != 0;
++}
++
++static int mss_handle_name(const char* name, uint64_t* h)
++{
++    const char* p = name;
++    int slashes = 0;
++    while (*p == '\\') { p++; slashes++; }
++    if (!slashes || !*p) return 0;
++    for (const char* q = p; *q; q++) if (*q < '0' || *q > '9') return 0;
++    unsigned long v = strtoul(p, NULL, 10);
++    if (!v || v == 0xFFFFFFFFul) return 0;
++    *h = (uint64_t)v;
++    return 1;
++}
++
++/* Reads a RIFF/WAVE through the guest VFS.  Miles names an already-open file
++ * as "\\<decimal HANDLE>", so honour that convention as the native shim does. */
++static uint8_t* mss_read_wav_file(CPU* c, const char* name, uint32_t* out_len)
++{
++    uint64_t h = 0;
++    int owns = 0;
++    if (mss_handle_name(name, &h)) {
++        uint32_t start = mss_seek_handle(c, h, 0, 1);
++        if (start == 0xFFFFFFFFu) return NULL;
++        uint64_t headp = g_calloc(16);
++        if (!headp) return NULL;
++        uint32_t got = 0;
++        if (!mss_read_handle(c, h, headp, 12, &got) || got < 12) { g_free(headp); return NULL; }
++        uint8_t head[12];
++        memcpy(head, G2H(headp), 12);
++        g_free(headp);
++        if (memcmp(head, "RIFF", 4) || memcmp(head + 8, "WAVE", 4)) return NULL;
++        uint32_t total = mss_rd32(head + 4) + 8u;
++        if (total < 44 || total > MSS_MAX_BYTES) return NULL;
++        uint8_t* buf = (uint8_t*)malloc(total);
++        if (!buf) return NULL;
++        memcpy(buf, head, 12);
++        uint64_t bufp = g_calloc(total - 12u);
++        if (!bufp) { free(buf); return NULL; }
++        uint32_t off = 0;
++        while (off < total - 12u) {
++            uint32_t n = 0;
++            if (!mss_read_handle(c, h, bufp, total - 12u - off, &n) || !n) break;
++            memcpy(buf + 12u + off, G2H(bufp), n);
++            off += n;
++        }
++        g_free(bufp);
++        mss_seek_handle(c, h, (int32_t)start, 0);
++        if (off != total - 12u) { free(buf); return NULL; }
++        *out_len = total;
++        return buf;
++    }
++
++    uint64_t path = g_strdup(name);
++    if (!path) return NULL;
++    uint64_t open[7] = { path, 0x80000000u, 3u, 0, 3u, 0x80u, 0 };
++    h = mss_call(c, "CreateFileA", 7, open);
++    g_free(path);
++    if (!h || h == (uint64_t)-1) return NULL;
++    owns = 1;
++    uint64_t size_args[2] = { h, 0 };
++    uint32_t size = (uint32_t)mss_call(c, "GetFileSize", 2, size_args);
++    if (size < 44 || size > MSS_MAX_BYTES) {
++        uint64_t close[1] = { h };
++        mss_call(c, "CloseHandle", 1, close);
++        return NULL;
++    }
++    uint8_t* buf = (uint8_t*)malloc(size);
++    uint64_t bufp = g_calloc(size);
++    if (!buf || !bufp) { free(buf); if (bufp) g_free(bufp); }
++    else {
++        mss_seek_handle(c, h, 0, 0);
++        uint32_t got = 0;
++        if (mss_read_handle(c, h, bufp, size, &got) && got == size) {
++            memcpy(buf, G2H(bufp), size);
++            *out_len = size;
++        } else { free(buf); buf = NULL; }
++        g_free(bufp);
++    }
++    if (owns) { uint64_t close[1] = { h }; mss_call(c, "CloseHandle", 1, close); }
++    return buf;
++}
++
++/* AILSOUNDINFO: format, data_ptr, data_len, rate, channels, bits, block_size,
++ * initial_ptr, initial_len (all 32-bit, little endian). */
++static int16_t* mss_soundinfo_pcm(uint64_t info, int* rate, int* channels, uint32_t* frames)
++{
++    if (!info) return NULL;
++    uint32_t format = (uint32_t)LD32(info);
++    uint64_t data = (uint32_t)LD32(info + 4);
++    uint32_t len = (uint32_t)LD32(info + 8);
++    uint32_t r = (uint32_t)LD32(info + 12);
++    int ch = (int)(int32_t)LD32(info + 16);
++    int bits = (int)(int32_t)LD32(info + 20);
++    uint32_t block = (uint32_t)LD32(info + 24);
++    uint64_t initial = (uint32_t)LD32(info + 28);
++    uint32_t initial_len = (uint32_t)LD32(info + 32);
++    int16_t* pcm = data && len ? mss_decode_to_pcm16(format, (const uint8_t*)G2H(data), len, ch, bits, block, frames) : NULL;
++    if (!pcm && initial && initial_len >= 44) {
++        pcm = mss_parse_wav((const uint8_t*)G2H(initial), initial_len, rate, channels, frames);
++        if (pcm) return pcm;
++    }
++    if (pcm) { *rate = r ? (int)r : 22050; *channels = ch > 0 ? ch : 1; }
++    return pcm;
++}
++
++HLE(AIL_3D_orientation)
++{
++    mss_store_f32(A2, lis_fx); mss_store_f32(A3, lis_fy); mss_store_f32(A4, lis_fz);
++    mss_store_f32(ARG(5), lis_ux); mss_store_f32(ARG(6), lis_uy); mss_store_f32(ARG(7), lis_uz);
++    RET(0);
++}
++
++HLE(AIL_3D_position)
++{
++    mss_store_f32(A2, lis_x); mss_store_f32(A3, lis_y); mss_store_f32(A4, lis_z);
++    RET(0);
++}
++
++HLE(AIL_3D_provider_attribute)
++{
++    const char* name = A2 ? GSTR(A2) : NULL;
++    if (name && strstr(name, "Max samples") && A3) ST32(A3, MSS_MAX_3D);
++    RET(0);
++}
++
++HLE(AIL_3D_room_type) { RET((uint64_t)nina_room_type); }
++
++HLE(AIL_3D_sample_obstruction)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    RETF(i >= 0 ? g_smp3d[i].obstruction : 0.0f);
++}
++
++HLE(AIL_3D_sample_status)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    RET(i >= 0 ? g_smp3d[i].status : SMP_DONE);
++}
++
++HLE(AIL_3D_sample_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    RET(i >= 0 ? g_smp3d[i].volume : 0);
++}
++
++HLE(AIL_3D_user_data)
++{
++    uint32_t idx = (uint32_t)A2;
++    if (idx >= 8) { RET(0); return; }
++    if (A1 == MSS_HANDLE_LISTENER) RET((uint64_t)(int64_t)lis_user_data[idx]);
++    else {
++        int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++        RET(i >= 0 ? (uint64_t)(int64_t)g_smp3d[i].user_data[idx] : 0);
++    }
++}
++
++HLE(AIL_3D_velocity)
++{
++    mss_store_f32(A2, lis_vx); mss_store_f32(A3, lis_vy); mss_store_f32(A4, lis_vz);
++    RET(0);
++}
++
++HLE(AIL_allocate_3D_sample_handle)
++{
++    for (int i = 0; i < MSS_MAX_3D; i++) {
++        NinaSample3D* s = &g_smp3d[i];
++        if (s->allocated) continue;
++        memset(s, 0, sizeof *s);
++        s->allocated = 1;
++        s->status = SMP_FREE;
++        s->volume = 127;
++        s->loop_count = 1;
++        s->rate = 22050;
++        s->channels = 1;
++        s->min_dist = 100.0f;
++        s->max_dist = 2500.0f;
++        uint64_t h = mss_handle_new(MSS_MAGIC_3D, (uint32_t)i);
++        if (h) { RET(h); return; }
++        s->allocated = 0;
++    }
++    RET(0);
++}
++
++HLE(AIL_allocate_sample_handle)
++{
++    for (int i = 0; i < MSS_MAX_2D; i++) {
++        NinaSample* s = &g_smp2d[i];
++        if (s->allocated) continue;
++        memset(s, 0, sizeof *s);
++        s->allocated = 1;
++        s->status = SMP_FREE;
++        s->volume = 127;
++        s->pan = 64;
++        s->loop_count = 1;
++        s->rate = 22050;
++        s->channels = 1;
++        s->bits = 16;
++        uint64_t h = mss_handle_new(MSS_MAGIC_2D, (uint32_t)i);
++        if (h) { RET(h); return; }
++        s->allocated = 0;
++    }
++    RET(0);
++}
++
++HLE(AIL_close_3D_listener) { RET(0); }
++
++HLE(AIL_close_3D_provider) { RET(0); }
++
++HLE(AIL_close_stream)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) {
++        free(g_streams[i].pcm);
++        memset(&g_streams[i], 0, sizeof g_streams[i]);
++        g_free(A1);
++    }
++    RET(0);
++}
++
++HLE(AIL_decompress_ADPCM)
++{
++    int rate = 22050, channels = 1;
++    uint32_t frames = 0;
++    int16_t* pcm = mss_soundinfo_pcm(A1, &rate, &channels, &frames);
++    (void)rate;
++    if (!pcm) { RET(0); return; }
++    uint32_t bytes = frames * (uint32_t)channels * 2u;
++    uint64_t out = g_alloc(bytes ? bytes : 1);
++    if (!out) { free(pcm); RET(0); return; }
++    memcpy(G2H(out), pcm, bytes);
++    free(pcm);
++    if (A2) ST32(A2, out);
++    if (A3) ST32(A3, bytes);
++    RET(1);
++}
++
++HLE(AIL_decompress_ASI)
++{
++    int rate = 22050, channels = 1;
++    uint32_t frames = 0, len = (uint32_t)A2;
++    int16_t* pcm = NULL;
++    if (A1 && len >= 44) pcm = mss_parse_wav((const uint8_t*)G2H(A1), len, &rate, &channels, &frames);
++    if (!pcm && ARG(6)) pcm = mss_soundinfo_pcm(ARG(6), &rate, &channels, &frames);
++    if (!pcm) { RET(0); return; }
++    uint32_t bytes = frames * (uint32_t)channels * 2u;
++    uint64_t out = g_alloc(bytes ? bytes : 1);
++    if (!out) { free(pcm); RET(0); return; }
++    memcpy(G2H(out), pcm, bytes);
++    free(pcm);
++    if (A4) ST32(A4, out);
++    if (ARG(5)) ST32(ARG(5), bytes);
++    RET(1);
++}
++
++HLE(AIL_digital_handle_reacquire) { mss_paused = 0; RET(0); }
++
++HLE(AIL_digital_handle_release) { mss_paused = 1; RET(0); }
++
++HLE(AIL_digital_master_volume) { RET((uint64_t)mss_master_vol); }
++
++HLE(AIL_end_3D_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].status = SMP_DONE;
++    RET(0);
++}
++
++HLE(AIL_enumerate_3D_providers)
++{
++    if (!A1 || !A2 || !A3 || LD32(A1) != 0) { RET(0); return; }
++    ST32(A1, 1);
++    STP(A2, MSS_HANDLE_3DPROV);
++    STP(A3, g_strdup("Miles Fast 2D Positional Audio"));
++    RET(1);
++}
++
++HLE(AIL_enumerate_filter_sample_attributes) { RET(0); }
++
++HLE(AIL_enumerate_filters) { RET(0); }
++
++HLE(AIL_filter_sample_attribute) { RET(0); }
++
++HLE(AIL_get_preference) { RET((uint32_t)A1 < 64 ? (uint64_t)nina_pref[(uint32_t)A1] : 0); }
++
++HLE(AIL_init_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        NinaSample* s = &g_smp2d[i];
++        free(s->pcm); free(s->raw);
++        memset(s, 0, sizeof *s);
++        s->allocated = 1;
++        s->status = SMP_DONE;
++        s->volume = 127;
++        s->pan = 64;
++        s->loop_count = 1;
++        s->rate = 22050;
++        s->channels = 1;
++        s->bits = 16;
++    }
++    RET(0);
++}
++
++HLE(AIL_lock) { mss_lock_depth++; RET(0); }
++
++HLE(AIL_mem_alloc_lock) { RET(g_alloc(A1 ? A1 : 1)); }
++
++HLE(AIL_mem_free_lock) { g_free(A1); RET(0); }
++
++HLE(AIL_ms_count) { RET(host_ticks_ns() / 1000000ull); }
++
++HLE(AIL_open_3D_listener) { RET(MSS_HANDLE_LISTENER); }
++
++HLE(AIL_open_3D_provider) { RET(MSS_HANDLE_3DPROV); }
++
++HLE(AIL_open_stream)
++{
++    static int opened_logged, fail_logged;
++    const char* name = A2 ? GSTR(A2) : NULL;
++    if (!name) { RET(0); return; }
++    uint32_t len = 0;
++    uint8_t* wav = mss_read_wav_file(c, name, &len);
++    if (!wav) {
++        if (host_query_flag("mssdebug") || fail_logged++ < 8)
++            host_log("[mss32] open_stream read failed: %s", name);
++        RET(0); return;
++    }
++    int rate = 22050, channels = 2;
++    uint32_t frames = 0;
++    int16_t* pcm = mss_parse_wav(wav, len, &rate, &channels, &frames);
++    free(wav);
++    if (!pcm) {
++        if (host_query_flag("mssdebug") || fail_logged++ < 8)
++            host_log("[mss32] open_stream decode failed: %s (%u bytes)", name, len);
++        RET(0); return;
++    }
++    for (int i = 0; i < MSS_MAX_STREAMS; i++) {
++        NinaStream* s = &g_streams[i];
++        if (s->allocated) continue;
++        memset(s, 0, sizeof *s);
++        s->allocated = 1;
++        s->status = SMP_STOPPED;
++        s->pcm = pcm;
++        s->frames = frames;
++        s->channels = channels;
++        s->rate = rate;
++        s->volume = 127;
++        s->pan = 64;
++        s->loop_count = 1;
++        uint64_t h = mss_handle_new(MSS_MAGIC_STREAM, (uint32_t)i);
++        if (h) {
++            if (host_query_flag("mssdebug") || opened_logged < 8) {
++                opened_logged++;
++                host_log("[mss32] open_stream '%s': %d Hz, %d ch, %u frames", name, rate, channels, frames);
++            }
++            RET(h);
++            return;
++        }
++        s->pcm = NULL;
++        s->allocated = 0;
++    }
++    free(pcm);
++    RET(0);
++}
++
++HLE(AIL_pause_stream)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) {
++        g_streams[i].status = A2 ? SMP_STOPPED : SMP_PLAYING;
++        if (!A2) g_streams[i].seek_set = 0;
++    }
++    RET(0);
++}
++
++HLE(AIL_release_3D_sample_handle)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) {
++        free(g_smp3d[i].pcm);
++        memset(&g_smp3d[i], 0, sizeof g_smp3d[i]);
++        g_free(A1);
++    }
++    RET(0);
++}
++
++HLE(AIL_release_sample_handle)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        free(g_smp2d[i].pcm);
++        free(g_smp2d[i].raw);
++        memset(&g_smp2d[i], 0, sizeof g_smp2d[i]);
++        g_free(A1);
++    }
++    RET(0);
++}
++
++HLE(AIL_resume_3D_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) {
++        NinaSample3D* s = &g_smp3d[i];
++        /* The engine seeks with AIL_set_3D_sample_offset before resuming; keep
++         * that position instead of restarting a finished sample at zero. */
++        if (s->status == SMP_DONE && !s->seek_set) { s->pos = 0; s->loops_done = 0; }
++        s->seek_set = 0;
++        s->status = SMP_PLAYING;
++    }
++    RET(0);
++}
++
++HLE(AIL_resume_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        NinaSample* s = &g_smp2d[i];
++        /* The engine seeks with AIL_set_sample_ms_position before resuming;
++         * keep that position instead of restarting a finished sample at zero. */
++        if (s->status == SMP_DONE && !s->seek_set) { s->pos = 0; s->loops_done = 0; }
++        s->seek_set = 0;
++        s->status = SMP_PLAYING;
++    }
++    RET(0);
++}
++
++HLE(AIL_sample_pan)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    RET(i >= 0 ? g_smp2d[i].pan : 64);
++}
++
++HLE(AIL_sample_user_data)
++{
++    uint32_t idx = (uint32_t)A2;
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    RET(i >= 0 && idx < 8 ? (uint64_t)(int64_t)g_smp2d[i].user_data[idx] : 0);
++}
++
++HLE(AIL_sample_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    RET(i >= 0 ? g_smp2d[i].volume : 0);
++}
++
++/* Extra entries: newer/other LithTech builds import these; defining them here
++ * keeps the HLE complete when uewrecomp refresh sees them. */
++HLE(AIL_sample_status)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    RET(i >= 0 ? g_smp2d[i].status : SMP_DONE);
++}
++
++HLE(AIL_start_sample)
++{
++    static int started_logged;
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        g_smp2d[i].pos = 0;
++        g_smp2d[i].loops_done = 0;
++        g_smp2d[i].seek_set = 0;
++        g_smp2d[i].status = SMP_PLAYING;
++        if (started_logged++ < 8)
++            host_log("[mss32] start sample %d: vol %d, %u frames, %d Hz",
++                     i, g_smp2d[i].volume, g_smp2d[i].frames, g_smp2d[i].rate);
++    }
++    RET(0);
++}
++
++HLE(AIL_stop_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) g_smp2d[i].status = SMP_STOPPED;
++    RET(0);
++}
++
++HLE(AIL_sample_ms_position)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i < 0 || g_smp2d[i].rate <= 0) {
++        if (A2) ST32(A2, 0);
++        if (A3) ST32(A3, 0);
++        RET(0); return;
++    }
++    NinaSample* s = &g_smp2d[i];
++    if (A2) ST32(A2, (uint32_t)((double)s->frames / s->rate * 1000.0));
++    if (A3) ST32(A3, (uint32_t)(s->pos / s->rate * 1000.0));
++    RET(0);
++}
++
++HLE(AIL_service_stream)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    RET(i >= 0 && g_streams[i].status == SMP_PLAYING);
++}
++
++HLE(AIL_stream_status)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    RET(i >= 0 ? g_streams[i].status : SMP_DONE);
++}
++
++HLE(AIL_stream_ms_position)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i < 0 || g_streams[i].rate <= 0) {
++        if (A2) ST32(A2, 0);
++        if (A3) ST32(A3, 0);
++        RET(0); return;
++    }
++    NinaStream* s = &g_streams[i];
++    if (A2) ST32(A2, (uint32_t)((double)s->frames / s->rate * 1000.0));
++    if (A3) ST32(A3, (uint32_t)(s->pos / s->rate * 1000.0));
++    RET(0);
++}
++
++HLE(AIL_set_3D_orientation)
++{
++    if (A1 != MSS_HANDLE_LISTENER) { RET(0); return; }
++    lis_fx = FARG32(2, 1); lis_fy = FARG32(3, 2); lis_fz = FARG32(4, 3);
++    lis_ux = FARG32(5, 4); lis_uy = FARG32(6, 5); lis_uz = FARG32(7, 6);
++    RET(0);
++}
++
++HLE(AIL_set_3D_position)
++{
++    float x = FARG32(2, 1), y = FARG32(3, 2), z = FARG32(4, 3);
++    if (A1 == MSS_HANDLE_LISTENER) { lis_x = x; lis_y = y; lis_z = z; }
++    else {
++        int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++        if (i >= 0) { g_smp3d[i].x = x; g_smp3d[i].y = y; g_smp3d[i].z = z; }
++    }
++    RET(0);
++}
++
++HLE(AIL_set_3D_room_type) { nina_room_type = (int)A2; RET(0); }
++
++HLE(AIL_set_3D_sample_distances)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) { g_smp3d[i].max_dist = DARG(2, 1); g_smp3d[i].min_dist = DARG(3, 2); }
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_effects_level)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].effects = (float)DARG(2, 1);
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_info)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i < 0) { RET(0); return; }
++    int rate = 22050, channels = 1;
++    uint32_t frames = 0;
++    int16_t* pcm = mss_soundinfo_pcm(A2, &rate, &channels, &frames);
++    if (!pcm) { RET(0); return; }
++    NinaSample3D* s = &g_smp3d[i];
++    free(s->pcm);
++    s->pcm = pcm;
++    s->frames = frames;
++    s->rate = rate;
++    s->channels = channels;
++    s->pos = 0;
++    s->loops_done = 0;
++    s->seek_set = 0;
++    s->status = SMP_DONE;
++    RET(1);
++}
++
++static void mss_loop_times(int rate, int start_ms, int end_ms, double* start, double* end)
++{
++    double scale = rate > 0 ? rate / 1000.0 : 0.02205;
++    *start = start_ms > 0 ? start_ms * scale : 0;
++    *end = end_ms > start_ms ? end_ms * scale : 0;
++}
++
++HLE(AIL_set_3D_sample_loop_block)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) {
++        NinaSample3D* s = &g_smp3d[i];
++        mss_loop_times(s->rate, (int)A2, (int)A3, &s->loop_start, &s->loop_end);
++    }
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_loop_count)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].loop_count = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_obstruction)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].obstruction = (float)DARG(2, 1);
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_occlusion)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].occlusion = (float)DARG(2, 1);
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_offset)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) { g_smp3d[i].pos = (double)((uint32_t)A2 / 2u); g_smp3d[i].seek_set = 1; }
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_playback_rate)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0 && (int32_t)A2 > 0) g_smp3d[i].rate = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_3D_sample_preference) { RET(0); }
++
++HLE(AIL_set_3D_sample_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].volume = mss_clamp127((int32_t)A2);
++    RET(0);
++}
++
++HLE(AIL_set_3D_user_data)
++{
++    uint32_t idx = (uint32_t)A2;
++    if (idx >= 8) { RET(0); return; }
++    if (A1 == MSS_HANDLE_LISTENER) lis_user_data[idx] = (int32_t)A3;
++    else {
++        int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++        if (i >= 0) g_smp3d[i].user_data[idx] = (int32_t)A3;
++    }
++    RET(0);
++}
++
++HLE(AIL_set_3D_velocity_vector)
++{
++    float dx = FARG32(2, 1), dy = FARG32(3, 2), dz = FARG32(4, 3);
++    if (A1 == MSS_HANDLE_LISTENER) { lis_vx = dx; lis_vy = dy; lis_vz = dz; }
++    else {
++        int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++        if (i >= 0) { g_smp3d[i].vx = dx; g_smp3d[i].vy = dy; g_smp3d[i].vz = dz; }
++    }
++    RET(0);
++}
++
++HLE(AIL_set_digital_master_volume)
++{
++    static int logged;
++    mss_master_vol = mss_clamp127((int32_t)A2);
++    if (logged++ < 8) host_log("[mss32] master volume %d", mss_master_vol);
++    RET(0);
++}
++
++HLE(AIL_set_filter_sample_preference) { RET(0); }
++
++HLE(AIL_set_preference)
++{
++    uint32_t i = (uint32_t)A1 < 64 ? (uint32_t)A1 : 0;
++    int old = nina_pref[i];
++    nina_pref[i] = (int)A2;
++    RET((uint64_t)old);
++}
++
++HLE(AIL_set_sample_address)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    uint32_t len = (uint32_t)A3;
++    if (i < 0 || !A2 || !len || len > MSS_MAX_BYTES) { RET(0); return; }
++    NinaSample* s = &g_smp2d[i];
++    uint8_t* raw = (uint8_t*)malloc(len);
++    if (!raw) { RET(0); return; }
++    memcpy(raw, G2H(A2), len);
++    free(s->raw);
++    s->raw = raw;
++    s->raw_len = len;
++    s->raw_format = WAVE_FORMAT_PCM;
++    s->raw_block = 0;
++    mss_rebuild_sample(s);
++    RET(1);
++}
++
++HLE(AIL_set_sample_file)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i < 0 || !A2) { RET(0); return; }
++    const uint8_t* hdr = (const uint8_t*)G2H(A2);
++    uint32_t len = 64u * 1024u * 1024u;
++    if (!memcmp(hdr, "RIFF", 4)) {
++        uint32_t riff = mss_rd32(hdr + 4) + 8u;
++        if (riff >= 44 && riff < len) len = riff;
++    }
++    int rate = 22050, channels = 1;
++    uint32_t frames = 0;
++    int16_t* pcm = mss_parse_wav(hdr, len, &rate, &channels, &frames);
++    if (!pcm) { RET(0); return; }
++    NinaSample* s = &g_smp2d[i];
++    free(s->pcm); free(s->raw);
++    s->pcm = pcm; s->raw = NULL; s->raw_len = 0;
++    s->frames = frames; s->rate = rate; s->channels = channels; s->bits = 16;
++    s->pos = 0; s->loops_done = 0; s->seek_set = 0; s->status = SMP_DONE;
++    RET(1);
++}
++
++HLE(AIL_set_sample_loop_block)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        NinaSample* s = &g_smp2d[i];
++        mss_loop_times(s->rate, (int)A2, (int)A3, &s->loop_start, &s->loop_end);
++    }
++    RET(0);
++}
++
++HLE(AIL_set_sample_loop_count)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) g_smp2d[i].loop_count = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_sample_ms_position)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    int32_t ms = (int32_t)A2;
++    if (i >= 0 && ms >= 0) { g_smp2d[i].pos = (double)ms / 1000.0 * g_smp2d[i].rate; g_smp2d[i].seek_set = 1; }
++    RET(0);
++}
++
++HLE(AIL_set_sample_pan)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) g_smp2d[i].pan = mss_clamp127((int32_t)A2);
++    RET(0);
++}
++
++HLE(AIL_set_sample_playback_rate)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0 && (int32_t)A2 > 0) g_smp2d[i].rate = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_sample_processor) { RET(0); }
++
++HLE(AIL_set_sample_reverb) { RET(0); }
++
++HLE(AIL_set_sample_type)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) {
++        uint32_t format = (uint32_t)A2;
++        NinaSample* s = &g_smp2d[i];
++        s->channels = (format & DIG_F_STEREO_8) ? 2 : 1;
++        s->bits = (format & DIG_F_MONO_16) ? 16 : 8;
++        mss_rebuild_sample(s);
++    }
++    RET(0);
++}
++
++HLE(AIL_set_sample_user_data)
++{
++    uint32_t idx = (uint32_t)A2;
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0 && idx < 8) g_smp2d[i].user_data[idx] = (int32_t)A3;
++    RET(0);
++}
++
++HLE(AIL_set_sample_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_2D, MSS_MAX_2D);
++    if (i >= 0) g_smp2d[i].volume = mss_clamp127((int32_t)A2);
++    RET(0);
++}
++
++HLE(AIL_set_stream_loop_count)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) g_streams[i].loop_count = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_stream_ms_position)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    int32_t ms = (int32_t)A2;
++    if (i >= 0 && ms >= 0) { g_streams[i].pos = (double)ms / 1000.0 * g_streams[i].rate; g_streams[i].seek_set = 1; }
++    RET(0);
++}
++
++HLE(AIL_set_stream_pan)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) g_streams[i].pan = mss_clamp127((int32_t)A2);
++    RET(0);
++}
++
++HLE(AIL_set_stream_playback_rate)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0 && (int32_t)A2 > 0) g_streams[i].rate = (int32_t)A2;
++    RET(0);
++}
++
++HLE(AIL_set_stream_user_data)
++{
++    uint32_t idx = (uint32_t)A2;
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0 && idx < 8) g_streams[i].user_data[idx] = (int32_t)A3;
++    RET(0);
++}
++
++HLE(AIL_set_stream_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) g_streams[i].volume = mss_clamp127((int32_t)A2);
++    RET(0);
++}
++
++HLE(AIL_shutdown)
++{
++    mss_release_all();
++    mss_open = 0;
++    mss_paused = 0;
++    RET(0);
++}
++
++HLE(AIL_start_3D_sample)
++{
++    static int started_logged;
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) {
++        g_smp3d[i].pos = 0;
++        g_smp3d[i].loops_done = 0;
++        g_smp3d[i].seek_set = 0;
++        g_smp3d[i].status = SMP_PLAYING;
++        if (started_logged++ < 8)
++            host_log("[mss32] start 3D sample %d: vol %d, %u frames, %d Hz",
++                     i, g_smp3d[i].volume, g_smp3d[i].frames, g_smp3d[i].rate);
++    }
++    RET(0);
++}
++
++HLE(AIL_start_stream)
++{
++    static int started_logged;
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    if (i >= 0) {
++        g_streams[i].pos = 0;
++        g_streams[i].loops_done = 0;
++        g_streams[i].seek_set = 0;
++        g_streams[i].status = SMP_PLAYING;
++        if (started_logged++ < 8)
++            host_log("[mss32] start stream %d: vol %d, %u frames, %d Hz",
++                     i, g_streams[i].volume, g_streams[i].frames, g_streams[i].rate);
++    }
++    RET(0);
++}
++
++HLE(AIL_startup)
++{
++    mss_release_all();
++    mss_paused = 0;
++    RET(1);
++}
++
++HLE(AIL_stop_3D_sample)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_3D, MSS_MAX_3D);
++    if (i >= 0) g_smp3d[i].status = SMP_STOPPED;
++    RET(0);
++}
++
++HLE(AIL_stream_pan)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    RET(i >= 0 ? g_streams[i].pan : 64);
++}
++
++HLE(AIL_stream_volume)
++{
++    int i = mss_handle_index(A1, MSS_MAGIC_STREAM, MSS_MAX_STREAMS);
++    RET(i >= 0 ? g_streams[i].volume : 0);
++}
++
++HLE(AIL_unlock) { if (mss_lock_depth > 0) mss_lock_depth--; RET(0); }
++
++HLE(AIL_waveOutClose) { mss_open = 0; RET(0); }
++
++HLE(AIL_waveOutOpen)
++{
++    if (A4) {
++        uint32_t rate = (uint32_t)LD32(A4 + 4);
++        if (rate >= 8000 && rate <= 96000 && !mss_open) mss_rate = (int)rate;
++    }
++    if (A1) STP(A1, MSS_HANDLE_DRIVER);
++    if (!host_audio_open(mss_rate)) { RET(1); return; }
++    mss_paused = 0;
++    mss_open = 1;
++    if (!mss_started) {
++        mss_started = 1;
++#if !defined(UEW_NO_ASYNC)
++        sched_create(rt_dyn_thunk(mss_mix_loop, "mss32_mixer"), 0, 0);
++#endif
++#if defined(UEW_NO_ASYNC)
++        host_log("[mss32] PCM mixer: %d Hz stereo (synchronous tick)", mss_rate);
++#else
++        host_log("[mss32] PCM mixer: %d Hz stereo", mss_rate);
++#endif
++    }
++    RET(0);
++}
++
++/* Winsock 1.x names Nina imports from wsock32.dll by ordinal.  The runtime
++ * already implements the ws2_32 equivalents; these are the ones it lacks
++ * (getprotobyname/getservbyname already have stubs in hle_net.c). */
++STUB(getprotobynumber, 0)
++STUB(WSACancelBlockingCall, 0)
++STUB(WSAIsBlocking, 0)
++STUB(WSASetBlockingHook, 0)
++STUB(WSAUnhookBlockingHook, 0)
++
++/* -------------------------------------------------------------------------
++ * d3d.ren stand-in: the LithTech shell loads the renderer by name and calls
++ * three exports.  RenderDLLSetup receives a RenderStruct whose function
++ * pointers are all cdecl (the caller cleans the stack), so every thunk below
++ * is created with zero callee-popped bytes.  Drawing is added here later; for
++ * now the table is complete and returns plausible state so startup proceeds.
++ * ---------------------------------------------------------------------- */
++
++typedef struct {
++    uint32_t m_bHardware;
++    char m_szRenderDLL[256];
++    char m_szInternalName[128];
++    char m_szDescription[128];
++    uint32_t m_dwWidth, m_dwHeight, m_dwBitDepth, m_pNext;
++} NinaRMode;
++_Static_assert(sizeof(NinaRMode) == 0x214, "RMode ABI");
++
++typedef struct {
++    uint32_t m_nRendererVersion;
++    NinaRMode m_Mode;
++    uint32_t m_hWnd;
++} NinaRenderStructInit;
++
++typedef struct {
++    uint32_t ProcessAttachment, GetSharedTexture, GetTexture, FreeTexture;
++    uint32_t RunConsoleString, ConsolePrint, GetParameter, GetParameterValueFloat, GetParameterValueString;
++    uint32_t RendererPing, IncObjectFrameCode, GetObjectFrameCode, IncCurTextureFrameCode, Alloc, Free;
++    uint32_t m_dwWidth, m_dwHeight, m_bInitted;
++    uint32_t m_dwTextureMem, m_dwLightmapsMem, m_dwRendererTextureMem, m_dwMPSavedMem;
++    uint32_t m_dwTicks_TVL, m_dwTicks_FOQ, m_dwTicks_Models, m_dwTicks_WM, m_dwTicks_TWM, m_dwTicks_Sky;
++    uint32_t Init, Term, BindTexture, UnbindTexture, RebindLightmaps, CreateContext, DeleteContext, Clear;
++    uint32_t Start3D, End3D, IsIn3D, StartOptimized2D, EndOptimized2D, IsInOptimized2D;
++    uint32_t SetOptimized2DBlend, GetOptimized2DBlend, SetOptimized2DColor, GetOptimized2DColor;
++    uint32_t RenderScene, RenderCommand, GetDirectDrawInterface, SwapBuffers, GetInfoFlags, GetScreenFormat;
++    uint32_t CreateSurface, DeleteSurface, GetSurfaceInfo, LockSurface, UnlockSurface, OptimizeSurface, UnoptimizeSurface;
++    uint32_t LockScreen, UnlockScreen, BlitToScreen, WarpToScreen, MakeScreenShot, ReadConsoleVariables, BlitFromScreen;
++} NinaRenderStruct;
++_Static_assert(offsetof(NinaRenderStruct, Init) == 0x70, "RenderStruct::Init ABI");
++_Static_assert(offsetof(NinaRenderStruct, Start3D) == 0x90, "RenderStruct::Start3D ABI");
++
++typedef struct {
++    uint32_t m_dwVTable, m_eType;
++    uint32_t m_adwMasks[4], m_adwBits[4], m_adwFirstBits[4];
++} NinaPFormat;
++
++/* Guest-visible surface header.  Pixels start at +32; the extra words hold
++ * renderer-private state and stay invisible to the lifted engine. */
++typedef struct {
++    uint32_t width, height, pitch, bytes, flags, key, tex;
++} NinaSurface;
++_Static_assert(sizeof(NinaSurface) == 28, "Nina surface header");
++#define NR_SURFACE_PIXELS 32
++
++enum { NR_SURF_DIRTY = 1, NR_SURF_OPTIMIZED = 2, NR_SURF_HAS_TEX = 4 };
++
++static uint32_t nr_rs, nr_obj_frame, nr_tex_frame, nr_blend, nr_color, nr_screen;
++static uint32_t nr_w = 640, nr_h = 480;
++static uint32_t nr_in3d, nr_optimized, nr_has_content, nr_dirty, nr_screen_shadow_valid, nr_webgl_ready;
++static uint32_t nr_screen_tex, nr_screen_fbo, nr_blit_prog, nr_quad_vao, nr_quad_vbo;
++static int nr_u_dst, nr_u_uv, nr_u_tex, nr_u_color, nr_u_alpha, nr_u_key, nr_u_use_key, nr_u_use_tex_alpha;
++static uint32_t nr_lock_l, nr_lock_t, nr_lock_r, nr_lock_b, nr_screen_locked;
++static uint8_t *nr_read_scratch, *nr_opt_scratch;
++static size_t nr_read_bytes, nr_opt_bytes;
++
++/* 3D geometry path.  The engine hands us its own world/object memory, so the
++ * renderer only reads guest structures and pushes packed triangles at GL. */
++static uint32_t nr_3d_prog, nr_3d_vao, nr_3d_vbo, nr_depth_rb;
++static int nr_u_vp, nr_u_tex3d, nr_u_use_tex, nr_u_tint;
++static float nr_vp[16], nr_frustum[6][4], nr_cam_r[3][3];
++static int nr_vx, nr_vy, nr_vw, nr_vh;
++static float nr_cam[3];
++typedef struct { size_t first, count; uint32_t tex; float tint[4]; } NrDraw;
++/* Metadata for a bound SharedTexture, kept in guest memory so the engine can
++ * hand the same pointer back to BindTexture/UnbindTexture. */
++typedef struct {
++    uint32_t tex;                       /* GL texture name */
++    float umul, vmul;                   /* 1 / base texture size, with DTX scale */
++    uint32_t flags;                     /* DTX_IFLAGS */
++    uint32_t width, height;             /* first loaded mip */
++} NrTex;
++#define NR_TEX_UMUL 4u
++#define NR_TEX_VMUL 8u
++#define NR_TEX_FLAGS 12u
++#define NR_TEX_WIDTH 16u
++#define NR_TEX_HEIGHT 20u
++#define NR_TEX_SIZE 24u
++static uint32_t nr_tex_handles[1024];
++static uint32_t nr_tex_count;
++static void nr_tex_drop_all(void);
++static float* nr_vbuf;
++static size_t nr_vcount, nr_vcap;
++static NrDraw* nr_draws;
++static size_t nr_ndraws, nr_dcap;
++static uint32_t nr_scene_calls, nr_scene_verts, nr_scene_draws, nr_gl_ready_logged;
++
++/* ?rentrace=1 logs the first few calls of each renderer callback.  This is
++   build-time instrumentation for finding the minimal WebGL2 path; it is off by
++   default and costs one static lookup per callback. */
++static void nr_touch(CPU* c, const char* name)
++{
++    static struct { const char* name; uint32_t n; } seen[64];
++    static int used, enabled = -1, logged;
++    if (enabled < 0) enabled = host_query_hex("rentrace") ? 1 : 0;
++    if (!enabled) return;
++    int i = 0;
++    for (; i < used; i++) if (!strcmp(seen[i].name, name)) break;
++    if (i == used) {
++        if (used == (int)(sizeof seen / sizeof *seen)) return;
++        seen[used].name = name;
++        used++;
++    }
++    uint32_t n = ++seen[i].n;
++    /* Old instrumentation logged every 1024th call, which is hundreds of
++     * console lines per second at 60 fps and can stall Firefox. */
++    if (n <= 4 || ((n & 0xffff) == 0 && logged < 256)) {
++        logged++;
++        host_log("[rencall] %-24s #%-5u a1=%08x a2=%08x a3=%08x a4=%08x",
++                 name, n, (unsigned)A1, (unsigned)A2, (unsigned)A3, (unsigned)A4);
++    }
++}
++
++static uint32_t nr_thunk(GuestFn fn, const char* name) { return (uint32_t)rt_dyn_thunk_n(fn, name, 0); }
++
++static void nr_copy(uint32_t dst, const char* s, uint32_t cap)
++{
++    uint32_t n = 0;
++    while (*s && n + 1 < cap) { ST8(dst + n, (uint8_t)*s); n++; s++; }
++    ST8(dst + n, 0);
++}
++
++static NinaSurface* nr_surface(uint32_t h) { return h ? (NinaSurface*)G2H(h) : NULL; }
++static uint8_t* nr_pixels(uint32_t h) { return h ? (uint8_t*)G2H(h + NR_SURFACE_PIXELS) : NULL; }
++
++#if NR_WEBGL
++static GLuint nr_compile_shader(GLenum type, const char* src)
++{
++    GLuint s = glCreateShader(type);
++    glShaderSource(s, 1, &src, NULL);
++    glCompileShader(s);
++    GLint ok = 0;
++    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char msg[512];
++        msg[0] = 0;
++        glGetShaderInfoLog(s, sizeof msg, NULL, msg);
++        host_log("[ren] shader compile failed: %s", msg);
++        glDeleteShader(s);
++        return 0;
++    }
++    return s;
++}
++#endif
++
++static void nr_delete_gpu_objects(void)
++{
++#if NR_WEBGL
++    if (nr_blit_prog) glDeleteProgram((GLuint)nr_blit_prog);
++    if (nr_quad_vbo) glDeleteBuffers(1, (GLuint*)&nr_quad_vbo);
++    if (nr_quad_vao) glDeleteVertexArrays(1, (GLuint*)&nr_quad_vao);
++    if (nr_screen_tex) glDeleteTextures(1, (GLuint*)&nr_screen_tex);
++    if (nr_screen_fbo) glDeleteFramebuffers(1, (GLuint*)&nr_screen_fbo);
++    if (nr_3d_prog) glDeleteProgram((GLuint)nr_3d_prog);
++    if (nr_3d_vbo) glDeleteBuffers(1, (GLuint*)&nr_3d_vbo);
++    if (nr_3d_vao) glDeleteVertexArrays(1, (GLuint*)&nr_3d_vao);
++    if (nr_depth_rb) glDeleteRenderbuffers(1, (GLuint*)&nr_depth_rb);
++#endif
++    nr_blit_prog = nr_quad_vbo = nr_quad_vao = nr_screen_tex = nr_screen_fbo = 0;
++    nr_3d_prog = nr_3d_vao = nr_3d_vbo = nr_depth_rb = 0;
++    nr_webgl_ready = 0;
++    nr_tex_drop_all();
++    free(nr_vbuf); nr_vbuf = NULL; nr_vcount = nr_vcap = 0;
++    free(nr_draws); nr_draws = NULL; nr_ndraws = nr_dcap = 0;
++}
++
++static int nr_gl_make_objects(uint32_t w, uint32_t h)
++{
++    nr_webgl_ready = 0;
++#if NR_WEBGL
++    /* The same WASM is booted under Node for smoke tests.  Emscripten's GL
++     * shim exposes a context handle there but no real GL device, so only
++     * touch WebGL when a page canvas actually exists. */
++    if (!EM_ASM_INT({
++            return ((typeof Module !== "undefined" && Module.canvas) ||
++                    (typeof document !== "undefined" && document.getElementById("canvas"))) ? 1 : 0;
++        }))
++        return 0;
++    if (!w || !h || !gpu_gl_backend()) return 0;
++
++    if (!nr_blit_prog) {
++        static const char* vs =
++            "#version 300 es\n"
++            "layout(location=0) in vec2 aPos;\n"
++            "uniform vec4 uDst;\nuniform vec4 uUv;\nout vec2 vUv;\n"
++            "void main(){ vec2 p=mix(uDst.xy,uDst.zw,aPos); gl_Position=vec4(p,0.0,1.0); vUv=mix(uUv.xy,uUv.zw,aPos); }\n";
++        static const char* fs =
++            "#version 300 es\nprecision highp float;\n"
++            "uniform sampler2D uTex;\nuniform vec4 uColor;\nuniform float uAlpha;\n"
++            "uniform int uUseKey;\nuniform vec3 uKey;\nuniform int uUseTexAlpha;\n"
++            "in vec2 vUv;\nout vec4 o;\n"
++            "void main(){\n"
++            "  vec4 s=texture(uTex,vUv).bgra;\n"
++            "  if(uUseKey!=0){ ivec3 p=ivec3(round(s.rgb*255.0)); ivec3 k=ivec3(round(uKey*255.0)); if(all(equal(p,k))) discard; }\n"
++            "  float a=(uUseTexAlpha!=0)?s.a:1.0;\n"
++            "  o=vec4(s.rgb*uColor.rgb, a*uAlpha*uColor.a);\n"
++            "}\n";
++        GLuint v = nr_compile_shader(GL_VERTEX_SHADER, vs);
++        GLuint f = nr_compile_shader(GL_FRAGMENT_SHADER, fs);
++        if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return 0; }
++        GLuint p = glCreateProgram();
++        glAttachShader(p, v);
++        glAttachShader(p, f);
++        glLinkProgram(p);
++        glDeleteShader(v);
++        glDeleteShader(f);
++        GLint ok = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &ok);
++        if (!ok) {
++            char msg[512];
++            msg[0] = 0;
++            glGetProgramInfoLog(p, sizeof msg, NULL, msg);
++            host_log("[ren] blit shader link failed: %s", msg);
++            glDeleteProgram(p);
++            return 0;
++        }
++        nr_blit_prog = p;
++        nr_u_dst = glGetUniformLocation(p, "uDst");
++        nr_u_uv = glGetUniformLocation(p, "uUv");
++        nr_u_tex = glGetUniformLocation(p, "uTex");
++        nr_u_color = glGetUniformLocation(p, "uColor");
++        nr_u_alpha = glGetUniformLocation(p, "uAlpha");
++        nr_u_key = glGetUniformLocation(p, "uKey");
++        nr_u_use_key = glGetUniformLocation(p, "uUseKey");
++        nr_u_use_tex_alpha = glGetUniformLocation(p, "uUseTexAlpha");
++
++        static const float quad[] = {
++            0,0, 0,0,   1,0, 1,0,   1,1, 1,1,
++            0,0, 0,0,   1,1, 1,1,   0,1, 0,1,
++        };
++        glGenVertexArrays(1, (GLuint*)&nr_quad_vao);
++        glGenBuffers(1, (GLuint*)&nr_quad_vbo);
++        glBindVertexArray((GLuint)nr_quad_vao);
++        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)nr_quad_vbo);
++        glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
++        glEnableVertexAttribArray(0);
++        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
++        glEnableVertexAttribArray(1);
++        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
++        glBindVertexArray(0);
++        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++        host_log("[ren] WebGL2 blit shaders ready");
++    }
++
++    if (!nr_3d_prog) {
++        static const char* vs3 =
++            "#version 300 es\n"
++            "layout(location=0) in vec3 aPos;\n"
++            "layout(location=1) in vec2 aUV;\n"
++            "layout(location=2) in vec4 aCol;\n"
++            "uniform mat4 uVP;\nout vec2 vUv;\nout vec4 vCol;\n"
++            "void main(){gl_Position=uVP*vec4(aPos,1.0);vUv=aUV;vCol=aCol;}\n";
++        static const char* fs3 =
++            "#version 300 es\nprecision highp float;\n"
++            "uniform sampler2D uTex;\nuniform int uUseTex;\nuniform vec4 uTint;\n"
++            "in vec2 vUv;\nin vec4 vCol;\nout vec4 o;\n"
++            "void main(){vec4 t=uUseTex!=0?texture(uTex,vUv).bgra:vec4(1.0);"
++            "vec4 c=t*vCol*uTint;if(c.a<0.02)discard;o=c;}\n";
++        GLuint v = nr_compile_shader(GL_VERTEX_SHADER, vs3);
++        GLuint f = nr_compile_shader(GL_FRAGMENT_SHADER, fs3);
++        if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return 0; }
++        GLuint p = glCreateProgram();
++        glAttachShader(p, v); glAttachShader(p, f);
++        glLinkProgram(p);
++        glDeleteShader(v); glDeleteShader(f);
++        GLint ok = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &ok);
++        if (!ok) {
++            char msg[512]; msg[0] = 0;
++            glGetProgramInfoLog(p, sizeof msg, NULL, msg);
++            host_log("[ren] 3D shader link failed: %s", msg);
++            glDeleteProgram(p);
++            return 0;
++        }
++        nr_3d_prog = p;
++        nr_u_vp = glGetUniformLocation(p, "uVP");
++        nr_u_tex3d = glGetUniformLocation(p, "uTex");
++        nr_u_use_tex = glGetUniformLocation(p, "uUseTex");
++        nr_u_tint = glGetUniformLocation(p, "uTint");
++        glGenVertexArrays(1, (GLuint*)&nr_3d_vao);
++        glGenBuffers(1, (GLuint*)&nr_3d_vbo);
++        glBindVertexArray((GLuint)nr_3d_vao);
++        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)nr_3d_vbo);
++        glEnableVertexAttribArray(0);
++        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 9 * sizeof(float), (void*)0);
++        glEnableVertexAttribArray(1);
++        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 9 * sizeof(float), (void*)(3 * sizeof(float)));
++        glEnableVertexAttribArray(2);
++        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 9 * sizeof(float), (void*)(5 * sizeof(float)));
++        glBindVertexArray(0);
++        host_log("[ren] WebGL2 3D shaders ready");
++    }
++
++    if (!nr_screen_tex || !nr_screen_fbo) {
++        GLuint tex = 0, fbo = 0;
++        glGenTextures(1, &tex);
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, (GLsizei)w, (GLsizei)h);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glGenFramebuffers(1, &fbo);
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        if (!nr_depth_rb) {
++            glGenRenderbuffers(1, (GLuint*)&nr_depth_rb);
++            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)nr_depth_rb);
++            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, (GLsizei)w, (GLsizei)h);
++            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, (GLuint)nr_depth_rb);
++            glBindRenderbuffer(GL_RENDERBUFFER, 0);
++        }
++        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
++            host_log("[ren] logical framebuffer incomplete");
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        nr_screen_tex = tex;
++        nr_screen_fbo = fbo;
++    }
++    nr_webgl_ready = (nr_blit_prog && nr_screen_tex && nr_screen_fbo) ? 1 : 0;
++    if (nr_webgl_ready && !nr_gl_ready_logged) {
++        nr_gl_ready_logged = 1;
++        host_log("[ren] WebGL2 ready %ux%u (3D program %x)", w, h, nr_3d_prog);
++    }
++    return nr_webgl_ready;
++#else
++    (void)w; (void)h;
++    return 0;
++#endif
++}
++
++static void nr_set_blend(uint32_t blend)
++{
++#if NR_WEBGL
++    if (!nr_webgl_ready) return;
++    GLenum src = GL_SRC_ALPHA, dst = GL_ONE_MINUS_SRC_ALPHA;
++    switch (blend) {
++    case 0: src = GL_SRC_ALPHA; dst = GL_ONE_MINUS_SRC_ALPHA; break; /* ALPHA */
++    case 1: src = GL_ONE;       dst = GL_ZERO;               break; /* SOLID */
++    case 2: src = GL_ONE;       dst = GL_ONE;                break; /* ADD */
++    case 3: src = GL_DST_COLOR; dst = GL_ZERO;               break; /* MULTIPLY */
++    case 4: src = GL_DST_COLOR; dst = GL_SRC_COLOR;          break; /* MULTIPLY2 */
++    case 5: src = GL_ZERO;      dst = GL_ONE_MINUS_SRC_COLOR;break; /* MASK */
++    case 6: src = GL_ONE;       dst = GL_ONE_MINUS_SRC_COLOR;break; /* MASKADD */
++    default: break;
++    }
++    glEnable(GL_BLEND);
++    glBlendFunc(src, dst);
++#else
++    (void)blend;
++#endif
++}
++
++static uint32_t nr_ensure_surface_texture(uint32_t h)
++{
++#if NR_WEBGL
++    if (!nr_webgl_ready) return 0;
++    NinaSurface* s = nr_surface(h);
++    if (!s) return 0;
++    if (!(s->flags & NR_SURF_HAS_TEX)) {
++        GLuint tex = 0;
++        glGenTextures(1, &tex);
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, (GLsizei)s->width, (GLsizei)s->height);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        s->tex = tex;
++        s->flags |= NR_SURF_HAS_TEX | NR_SURF_DIRTY;
++    }
++    if (s->flags & NR_SURF_DIRTY) {
++        const uint8_t* src = nr_pixels(h);
++        if (s->flags & NR_SURF_OPTIMIZED) {
++            /* X8R8G8B8 surfaces have no alpha. Optimized 2D blits ask the
++             * shader to use texture alpha, so always fill it: colour-keyed
++             * pixels become transparent, everything else opaque. Leaving it
++             * untouched made every splash/menu surface fully transparent. */
++            size_t bytes = (size_t)s->pitch * s->height;
++            if (nr_opt_bytes < bytes) {
++                uint8_t* p = (uint8_t*)realloc(nr_opt_scratch, bytes);
++                if (!p) return 0;
++                nr_opt_scratch = p;
++                nr_opt_bytes = bytes;
++            }
++            memcpy(nr_opt_scratch, src, bytes);
++            uint32_t keyRGB = s->key & 0xFFFFFFu;
++            int has_key = s->key != 0xFFFFFFFFu;
++            for (uint32_t y = 0; y < s->height; y++) {
++                uint8_t* row = nr_opt_scratch + (size_t)y * s->pitch;
++                for (uint32_t x = 0; x < s->width; x++) {
++                    uint8_t* px = row + (size_t)x * 4;
++                    uint32_t rgb = ((uint32_t)px[2] << 16) | ((uint32_t)px[1] << 8) | px[0];
++                    px[3] = (has_key && rgb == keyRGB) ? 0 : 255;
++                }
++            }
++            src = nr_opt_scratch;
++        }
++        glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
++                        GL_RGBA, GL_UNSIGNED_BYTE, src);
++        s->flags &= ~NR_SURF_DIRTY;
++    }
++    return s->tex;
++#else
++    (void)h;
++    return 0;
++#endif
++}
++
++static void nr_draw_quad(uint32_t tex, uint32_t sw, uint32_t sh,
++                         int sx0, int sy0, int sx1, int sy1,
++                         int dx0, int dy0, int dx1, int dy1,
++                         float alpha, uint32_t color, int use_key, uint32_t key,
++                         int use_tex_alpha, uint32_t blend)
++{
++#if NR_WEBGL
++    if (!nr_webgl_ready || !tex || !sw || !sh || !nr_screen_fbo ||
++        sx1 <= sx0 || sy1 <= sy0 || dx1 <= dx0 || dy1 <= dy0)
++        return;
++    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)nr_screen_fbo);
++    glViewport(0, 0, (GLsizei)nr_w, (GLsizei)nr_h);
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_DEPTH_TEST);
++    glDepthMask(GL_FALSE);
++    glUseProgram((GLuint)nr_blit_prog);
++    glBindVertexArray((GLuint)nr_quad_vao);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
++    glUniform1i(nr_u_tex, 0);
++    glUniform4f(nr_u_dst, 2.0f * (float)dx0 / (float)nr_w - 1.0f,
++                1.0f - 2.0f * (float)dy0 / (float)nr_h,
++                2.0f * (float)dx1 / (float)nr_w - 1.0f,
++                1.0f - 2.0f * (float)dy1 / (float)nr_h);
++    glUniform4f(nr_u_uv, (float)sx0 / (float)sw, (float)sy0 / (float)sh,
++                (float)sx1 / (float)sw, (float)sy1 / (float)sh);
++    glUniform4f(nr_u_color, (float)((color >> 16) & 0xFF) / 255.0f,
++                (float)((color >> 8) & 0xFF) / 255.0f,
++                (float)(color & 0xFF) / 255.0f,
++                (float)((color >> 24) & 0xFF) / 255.0f);
++    glUniform1f(nr_u_alpha, alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha));
++    glUniform1i(nr_u_use_key, use_key);
++    glUniform3f(nr_u_key, (float)((key >> 16) & 0xFF) / 255.0f,
++                (float)((key >> 8) & 0xFF) / 255.0f,
++                (float)(key & 0xFF) / 255.0f);
++    glUniform1i(nr_u_use_tex_alpha, use_tex_alpha);
++    nr_set_blend(blend);
++    glDrawArrays(GL_TRIANGLES, 0, 6);
++    nr_has_content = 1;
++    nr_dirty = 1;
++    nr_screen_shadow_valid = 0;
++#else
++    (void)tex; (void)sw; (void)sh; (void)sx0; (void)sy0; (void)sx1; (void)sy1;
++    (void)dx0; (void)dy0; (void)dx1; (void)dy1; (void)alpha; (void)color;
++    (void)use_key; (void)key; (void)use_tex_alpha; (void)blend;
++#endif
++}
++
++static void nr_read_logical(uint8_t* dst, size_t dst_bytes)
++{
++#if NR_WEBGL
++    size_t row = (size_t)nr_w * 4, need = row * nr_h;
++    if (!nr_webgl_ready || !nr_screen_fbo || dst_bytes < need) return;
++    if (nr_read_bytes < need) {
++        uint8_t* p = (uint8_t*)realloc(nr_read_scratch, need);
++        if (!p) return;
++        nr_read_scratch = p;
++        nr_read_bytes = need;
++    }
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)nr_screen_fbo);
++    glReadBuffer(GL_COLOR_ATTACHMENT0);
++    glReadPixels(0, 0, (GLsizei)nr_w, (GLsizei)nr_h, GL_RGBA, GL_UNSIGNED_BYTE, nr_read_scratch);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++    /* glReadPixels is bottom-up RGBA; engine surfaces are top-down BGRA. */
++    for (uint32_t y = 0; y < nr_h; y++) {
++        const uint8_t* src = nr_read_scratch + (size_t)(nr_h - 1 - y) * row;
++        uint8_t* d = dst + (size_t)y * row;
++        for (uint32_t x = 0; x < nr_w; x++, src += 4, d += 4) {
++            d[0] = src[2]; d[1] = src[1]; d[2] = src[0]; d[3] = src[3];
++        }
++    }
++#else
++    (void)dst; (void)dst_bytes;
++#endif
++}
++
++static void nr_present(void)
++{
++#if NR_WEBGL
++    if (!nr_webgl_ready || !nr_screen_fbo || !nr_screen_tex) return;
++    /* The runtime does not yield, so cap the images sent to the page at ~30
++     * fps.  The game loop itself keeps running; only the frame copy is paced. */
++    static double last_frame;
++    double now = emscripten_get_now();
++    if (now - last_frame < 33.0) return;
++    last_frame = now;
++
++    size_t row = (size_t)nr_w * 4, need = row * nr_h;
++    uint8_t* p = (uint8_t*)realloc(nr_read_scratch, need);
++    if (!p) return;
++    nr_read_scratch = p;
++    nr_read_bytes = need;
++
++    /* The logical FBO is bottom-up RGBA; ImageData is top-down. */
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)nr_screen_fbo);
++    glReadPixels(0, 0, (GLint)nr_w, (GLint)nr_h, GL_RGBA, GL_UNSIGNED_BYTE, p);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++    uint8_t* tmp = (uint8_t*)malloc(row);
++    if (tmp) {
++        for (uint32_t y = 0; y < nr_h / 2; y++) {
++            memcpy(tmp, p + (size_t)y * row, row);
++            memcpy(p + (size_t)y * row, p + (size_t)(nr_h - 1 - y) * row, row);
++            memcpy(p + (size_t)(nr_h - 1 - y) * row, tmp, row);
++        }
++        free(tmp);
++        uew_js_present_bitmap(p, (int)nr_w, (int)nr_h);
++    }
++
++    static uint32_t frames;
++    if (++frames == 1 || frames % 600 == 0)
++        host_log("[ren] present #%u (%ux%u bitmap)", frames, nr_w, nr_h);
++#endif
++}
++
++static void nr_ProcessAttachment(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_GetSharedTexture(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_GetTexture(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_FreeTexture(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_RunConsoleString(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (A1) host_log("[ren] console '%s'", GSTR(A1));
++}
++static void nr_ConsolePrint(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (A1) host_log("[ren] %s", GSTR(A1));
++}
++static void nr_GetParameter(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_GetParameterValueFloat(CPU* c) { nr_touch(c, __func__); (void)c; RETD(0.0); }
++static void nr_GetParameterValueString(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_RendererPing(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_IncObjectFrameCode(CPU* c) { nr_touch(c, __func__); RET(++nr_obj_frame); }
++static void nr_GetObjectFrameCode(CPU* c) { nr_touch(c, __func__); RET(nr_obj_frame); }
++static void nr_IncCurTextureFrameCode(CPU* c) { nr_touch(c, __func__); RET(++nr_tex_frame); }
++static void nr_Alloc(CPU* c) { nr_touch(c, __func__); RET(g_alloc(A1)); }
++static void nr_Free(CPU* c) { nr_touch(c, __func__); g_free(A1); }
++
++static void nr_read_rect(uint32_t p, int* l, int* t, int* r, int* b)
++{
++    if (!p) {
++        *l = *t = 0;
++        *r = (int)nr_w;
++        *b = (int)nr_h;
++        return;
++    }
++    *l = (int)LD32(p);
++    *t = (int)LD32(p + 4);
++    *r = (int)LD32(p + 8);
++    *b = (int)LD32(p + 12);
++}
++
++static void nr_Init(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t p = A1;
++    if (!p) { RET(1); return; }
++    NinaRenderStructInit* init = (NinaRenderStructInit*)G2H(p);
++    uint32_t w = init->m_Mode.m_dwWidth, h = init->m_Mode.m_dwHeight;
++    if (!w || w > 8192) w = 640;
++    if (!h || h > 8192) h = 480;
++    nr_w = w;
++    nr_h = h;
++    ST32(p, 3421);                       /* LTRENDER_VERSION */
++    ST32(p + 4 + 0, 1);                  /* hardware renderer */
++    ST32(p + 4 + 524, 32);               /* X8R8G8B8 */
++    nr_copy(p + 4 + 4, "d3d.ren", 256);
++    nr_copy(p + 4 + 260, "WebGL2", 128);
++    nr_copy(p + 4 + 388, "Nina WebGL2 renderer", 128);
++    nr_blend = 0;                        /* LTSURFACEBLEND_ALPHA */
++    nr_color = 0xFFFFFFFFu;
++    nr_has_content = nr_dirty = nr_screen_shadow_valid = nr_optimized = 0;
++    if (!nr_gl_make_objects(w, h)) host_log("[ren] GL init unavailable; running headless");
++    if (nr_rs) {
++        ST32(nr_rs + offsetof(NinaRenderStruct, m_dwWidth), w);
++        ST32(nr_rs + offsetof(NinaRenderStruct, m_dwHeight), h);
++        ST32(nr_rs + offsetof(NinaRenderStruct, m_bInitted), 1);
++        ST32(nr_rs + offsetof(NinaRenderStruct, m_dwTextureMem), 64u << 20);
++        ST32(nr_rs + offsetof(NinaRenderStruct, m_dwRendererTextureMem), 64u << 20);
++    }
++    RET(0);                              /* RENDER_OK */
++}
++
++static void nr_Term(CPU* c)
++{
++    nr_touch(c, __func__);
++    (void)c;
++    if (nr_rs) ST32(nr_rs + offsetof(NinaRenderStruct, m_bInitted), 0);
++    if (nr_screen) { g_free(nr_screen); nr_screen = 0; }
++    nr_delete_gpu_objects();
++    free(nr_read_scratch); nr_read_scratch = NULL; nr_read_bytes = 0;
++    free(nr_opt_scratch); nr_opt_scratch = NULL; nr_opt_bytes = 0;
++}
++
++static void nr_BindTexture(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_UnbindTexture(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_RebindLightmaps(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_CreateContext(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t ctx = g_calloc(64);
++    /* RenderContextInit::m_pMainWorld (input, +0) becomes
++     * RenderContext::m_pMainWorld (output, +0x08). */
++    if (ctx && A1) ST32(ctx + 8u, LD32(A1));
++    RET(ctx);
++}
++static void nr_DeleteContext(CPU* c) { nr_touch(c, __func__); g_free(A1); }
++
++static void nr_Clear(CPU* c)
++{
++    nr_touch(c, __func__);
++    /* Native signature is Clear(LTRect*, uint32 flags); d3d.ren always clears
++     * colour to opaque black and ignores any third argument. */
++    uint32_t flags = (uint32_t)A2;
++    int l = 0, t = 0, r = (int)nr_w, b = (int)nr_h;
++    int full = !A1;
++    if (A1) {
++        nr_read_rect(A1, &l, &t, &r, &b);
++        full = l <= 0 && t <= 0 && r >= (int)nr_w && b >= (int)nr_h;
++    }
++#if NR_WEBGL
++    if (nr_webgl_ready && nr_screen_fbo && (flags & 1)) {
++        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)nr_screen_fbo);
++        glViewport(0, 0, (GLsizei)nr_w, (GLsizei)nr_h);
++        if (!full && l < r && t < b) {
++            glEnable(GL_SCISSOR_TEST);
++            glScissor(l, (GLint)nr_h - b, r - l, b - t);
++        } else {
++            glDisable(GL_SCISSOR_TEST);
++        }
++        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++        glClearDepthf(1.0f);
++        glDepthMask(GL_TRUE);
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        glDisable(GL_SCISSOR_TEST);
++    }
++#endif
++    if (full) nr_has_content = 0;
++    nr_dirty = 1;
++    nr_screen_shadow_valid = 0;
++}
++
++static void nr_Start3D(CPU* c) { nr_touch(c, __func__); (void)c; nr_in3d = 1; RET(1); }
++static void nr_End3D(CPU* c) { nr_touch(c, __func__); (void)c; nr_in3d = 0; RET(1); }
++/* The stock shell queries this before deciding whether optimized 2D is legal.
++ * Keep the historical "yes" answer: the lifted menu never calls Start3D but
++ * does drive StartOptimized2D/BlitToScreen, and changing it alters game flow. */
++static void nr_IsIn3D(CPU* c) { nr_touch(c, __func__); (void)c; RET(1); }
++static void nr_StartOptimized2D(CPU* c) { nr_touch(c, __func__); (void)c; nr_optimized = 1; RET(1); }
++static void nr_EndOptimized2D(CPU* c) { nr_touch(c, __func__); (void)c; nr_optimized = 0; }
++static void nr_IsInOptimized2D(CPU* c) { nr_touch(c, __func__); (void)c; RET(nr_optimized); }
++static void nr_SetOptimized2DBlend(CPU* c)
++{
++    nr_touch(c, __func__);
++    nr_blend = (uint32_t)A1;
++    RET(1);
++}
++static void nr_GetOptimized2DBlend(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (A1) ST32(A1, nr_blend);
++    RET(1);
++}
++static void nr_SetOptimized2DColor(CPU* c)
++{
++    nr_touch(c, __func__);
++    nr_color = (uint32_t)A1 | 0xFF000000u;
++    RET(1);
++}
++static void nr_GetOptimized2DColor(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (A1) ST32(A1, nr_color);
++    RET(1);
++}
++/* -------------------------------------------------------------------------
++ * Scene rendering.  LithTech hands the renderer its own world/object memory;
++ * everything below reads guest structures with the documented offsets and
++ * batches triangles into one dynamic WebGL2 buffer.  Lighting and skinned
++ * animation are intentionally approximate; the geometry, camera and textures
++ * are the engine's own, so the level is navigable rather than a flat stand-in.
++ * ---------------------------------------------------------------------- */
++
++static float nr_f32(uint32_t a) { return rt_bits_f32((uint32_t)LD32(a)); }
++static void nr_stf(uint32_t a, float f)
++{
++    uint32_t u;
++    memcpy(&u, &f, sizeof u);
++    ST32(a, u);
++}
++static void nr_ldvec(float v[3], uint32_t a)
++{
++    v[0] = nr_f32(a); v[1] = nr_f32(a + 4); v[2] = nr_f32(a + 8);
++}
++static void nr_mat_ident_row(float m[16])
++{
++    memset(m, 0, 16 * sizeof(float));
++    m[0] = m[5] = m[10] = m[15] = 1.0f;
++}
++static void nr_mat_mul_row(float out[16], const float a[16], const float b[16])
++{
++    float t[16];
++    for (int r = 0; r < 4; r++)
++        for (int c = 0; c < 4; c++) {
++            float s = 0.0f;
++            for (int k = 0; k < 4; k++) s += a[r * 4 + k] * b[k * 4 + c];
++            t[r * 4 + c] = s;
++        }
++    memcpy(out, t, sizeof t);
++}
++static void nr_mat_mul_col(float out[16], const float a[16], const float b[16])
++{
++    float t[16];
++    for (int c = 0; c < 4; c++)
++        for (int r = 0; r < 4; r++) {
++            float s = 0.0f;
++            for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
++            t[c * 4 + r] = s;
++        }
++    memcpy(out, t, sizeof t);
++}
++static void nr_xform_point(const float m[16], float x, float y, float z, float out[3])
++{
++    out[0] = m[0] * x + m[4] * y + m[8] * z + m[12];
++    out[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
++    out[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
++}
++static void nr_quat_matrix(const float q[4], const float pos[3], float m[16])
++{
++    float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
++    float s = n > 0.0f ? 2.0f / n : 0.0f;
++    float xx = q[0] * q[0] * s, yy = q[1] * q[1] * s, zz = q[2] * q[2] * s;
++    float xy = q[0] * q[1] * s, xz = q[0] * q[2] * s, yz = q[1] * q[2] * s;
++    float wx = q[3] * q[0] * s, wy = q[3] * q[1] * s, wz = q[3] * q[2] * s;
++    nr_mat_ident_row(m);
++    m[0] = 1 - (yy + zz); m[1] = xy - wz;       m[2] = xz + wy;
++    m[4] = xy + wz;       m[5] = 1 - (xx + zz); m[6] = yz - wx;
++    m[8] = xz - wy;       m[9] = yz + wx;       m[10] = 1 - (xx + yy);
++    m[3] = pos[0]; m[7] = pos[1]; m[11] = pos[2];
++}
++static void nr_quat_blend(float out[4], const float a[4], const float b[4], float t)
++{
++    float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
++    float bs = d < 0.0f ? -1.0f : 1.0f;
++    for (int i = 0; i < 4; i++) out[i] = a[i] + (bs * b[i] - a[i]) * t;
++    float n = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
++    if (n > 0.00001f) for (int i = 0; i < 4; i++) out[i] /= n;
++}
++static void nr_read_xform(uint32_t base, uint32_t frame, float pos[3], float rot[4])
++{
++    nr_ldvec(pos, base + frame * 0x1cu);
++    for (int i = 0; i < 4; i++) rot[i] = nr_f32(base + frame * 0x1cu + 12u + 4u * (uint32_t)i);
++}
++static void nr_apply_xform(const float xf[8], const float p[3], float out[3])
++{
++    const float* m = xf;
++    out[0] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
++    out[1] = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
++    out[2] = m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11];
++}
++
++/* S3TC decode into BGRA, the engine's texture byte order (the shader swizzles). */
++static void nr_rgb565(uint16_t c, uint8_t rgb[3])
++{
++    uint32_t r = (c >> 11) & 0x1f, g = (c >> 5) & 0x3f, b = c & 0x1f;
++    rgb[0] = (uint8_t)(r << 3 | r >> 2);
++    rgb[1] = (uint8_t)(g << 2 | g >> 4);
++    rgb[2] = (uint8_t)(b << 3 | b >> 2);
++}
++static void nr_decode_color_block(const uint8_t* p, uint8_t out[16][4], int dxt1)
++{
++    uint16_t c0 = (uint16_t)(p[0] | (p[1] << 8)), c1 = (uint16_t)(p[2] | (p[3] << 8));
++    uint8_t col[4][4];
++    nr_rgb565(c0, col[0]); nr_rgb565(c1, col[1]);
++    col[0][3] = col[1][3] = 255;
++    if (c0 > c1 || !dxt1) {
++        for (int i = 0; i < 3; i++) {
++            col[2][i] = (uint8_t)((2 * col[0][i] + col[1][i]) / 3);
++            col[3][i] = (uint8_t)((col[0][i] + 2 * col[1][i]) / 3);
++        }
++        col[2][3] = col[3][3] = 255;
++    } else {
++        for (int i = 0; i < 3; i++) {
++            col[2][i] = (uint8_t)((col[0][i] + col[1][i]) / 2);
++            col[3][i] = 0;
++        }
++        col[2][3] = 255; col[3][3] = 0;
++    }
++    uint32_t bits = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
++                    ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
++    for (int i = 0; i < 16; i++) {
++        const uint8_t* c = col[(bits >> (2 * i)) & 3];
++        out[i][0] = c[2]; out[i][1] = c[1]; out[i][2] = c[0]; out[i][3] = c[3];
++    }
++}
++static void nr_decode_s3tc(const uint8_t* src, uint32_t w, uint32_t h, int type, uint8_t* dst)
++{
++    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
++    uint32_t block = type == 4 ? 8u : 16u;      /* BPP_S3TC_DXT1 = 4 */
++    for (uint32_t by = 0; by < bh; by++)
++        for (uint32_t bx = 0; bx < bw; bx++) {
++            const uint8_t* p = src + (by * bw + bx) * block;
++            uint8_t px[16][4];
++            nr_decode_color_block(type == 4 ? p : p + 8, px, type == 4);
++            if (type == 5) {                    /* DXT3 */
++                for (int i = 0; i < 16; i++) {
++                    uint8_t a = (uint8_t)((p[i / 2] >> ((i & 1) * 4)) & 0xf);
++                    px[i][3] = (uint8_t)(a << 4 | a);
++                }
++            } else if (type == 6) {             /* DXT5 */
++                uint8_t a[8];
++                a[0] = p[0]; a[1] = p[1];
++                if (a[0] > a[1])
++                    for (int i = 1; i < 7; i++) a[i + 1] = (uint8_t)(((7 - i) * a[0] + i * a[1]) / 7);
++                else {
++                    for (int i = 1; i < 5; i++) a[i + 1] = (uint8_t)(((5 - i) * a[0] + i * a[1]) / 5);
++                    a[6] = 0; a[7] = 255;
++                }
++                uint64_t bits = 0;
++                for (int i = 0; i < 6; i++) bits |= (uint64_t)p[2 + i] << (8 * i);
++                for (int i = 0; i < 16; i++) px[i][3] = a[(bits >> (3 * i)) & 7];
++            }
++            for (uint32_t y = 0; y < 4 && by * 4 + y < h; y++)
++                for (uint32_t x = 0; x < 4 && bx * 4 + x < w; x++)
++                    memcpy(dst + ((by * 4 + y) * w + bx * 4 + x) * 4, px[y * 4 + x], 4);
++        }
++}
++static void nr_tex_drop_all(void)
++{
++    for (uint32_t i = 0; i < nr_tex_count; i++) {
++        uint32_t h = nr_tex_handles[i];
++        if (!h) continue;
++#if NR_WEBGL
++        GLuint tex = (GLuint)LD32(h);
++        if (tex && nr_webgl_ready) glDeleteTextures(1, &tex);
++#endif
++    }
++    nr_tex_count = 0;
++    memset(nr_tex_handles, 0, sizeof nr_tex_handles);
++}
++/* Upload one engine TextureData (DTX) and return the renderer handle.  The
++ * engine owns the DTX bytes; we copy/convert them now, so the caller may free
++ * its system copy as soon as this returns. */
++static uint32_t nr_upload_dtx(uint32_t td)
++{
++#if NR_WEBGL
++    /* TextureData +0x08 is DtxHeader; m_Extra[2] (BPP) is therefore TD+0x22. */
++    int type = LD8(td + 0x22u);
++    if (type == 0 || type == 3) type = 3;    /* 0 and 3 both mean 32-bit */
++    if (type != 3 && type != 4 && type != 5 && type != 6) return 0;
++    uint32_t nmips = LD32(td + 0x14u) & 0xffffu;
++    if (!nmips || nmips > 8) nmips = 8;
++    uint32_t first = LD8(td + 0x23u);        /* m_Extra[3]: skip top mips */
++    if (first >= nmips) first = nmips - 1;
++    uint32_t base_w = LD32(td + 0xccu);
++    uint32_t base_h = LD32(td + 0xd0u);
++    float scale = (float)(1u << (LD8(td + 0x24u) & 15u));
++    uint32_t flags = LD32(td + 0x18u);
++
++    GLuint tex = 0;
++    glGenTextures(1, &tex);
++    glBindTexture(GL_TEXTURE_2D, tex);
++    static uint8_t* scratch;
++    static size_t scratch_bytes;
++    uint32_t nlevels = 0;
++    for (uint32_t i = first; i < nmips; i++) {
++        uint32_t m = td + 0xccu + i * 0x18u;
++        uint32_t w = LD32(m), h = LD32(m + 4), data = LD32(m + 8), pitch = LD32(m + 12u);
++        if (!w || !h || !data || w > 4096 || h > 4096) break;
++        const uint8_t* src = (const uint8_t*)G2H(data);
++        size_t need = (size_t)w * h * 4;
++        int repack = type == 3 && pitch && pitch != w * 4u;
++        if ((type >= 4 || repack) && scratch_bytes < need) {
++            uint8_t* p = (uint8_t*)realloc(scratch, need);
++            if (!p) break;
++            scratch = p; scratch_bytes = need;
++        }
++        if (type >= 4) {
++            nr_decode_s3tc(src, w, h, type, scratch);
++            src = scratch;
++        } else if (repack) {
++            for (uint32_t y = 0; y < h; y++)
++                memcpy(scratch + (size_t)y * w * 4, src + (size_t)y * pitch, (size_t)w * 4);
++            src = scratch;
++        }
++        glTexImage2D(GL_TEXTURE_2D, (GLint)nlevels, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
++                     GL_RGBA, GL_UNSIGNED_BYTE, src);
++        nlevels++;
++    }
++    if (!nlevels) { glDeleteTextures(1, &tex); return 0; }
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
++                    nlevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(nlevels - 1));
++
++    uint32_t hnd = g_calloc(NR_TEX_SIZE);
++    if (!hnd || nr_tex_count >= 1024) {
++        if (hnd) g_free(hnd);
++        glDeleteTextures(1, &tex);
++        return 0;
++    }
++    ST32(hnd, tex);
++    nr_stf(hnd + NR_TEX_UMUL, base_w ? scale / (float)base_w : 0.0f);
++    nr_stf(hnd + NR_TEX_VMUL, base_h ? scale / (float)base_h : 0.0f);
++    ST32(hnd + NR_TEX_FLAGS, flags);
++    ST32(hnd + NR_TEX_WIDTH, base_w);
++    ST32(hnd + NR_TEX_HEIGHT, base_h);
++    nr_tex_handles[nr_tex_count++] = hnd;
++    return hnd;
++#else
++    (void)td; return 0;
++#endif
++}
++
++static uint32_t nr_bind_shared(CPU* c, uint32_t shared)
++{
++#if NR_WEBGL
++    if (!shared || !nr_webgl_ready || !nr_rs) return 0;
++    uint32_t existing = LD32(shared + 0x0cu);
++    if (existing) return existing;
++    NinaRenderStruct* r = (NinaRenderStruct*)G2H(nr_rs);
++    if (!r->GetTexture) return 0;
++    uint64_t arg = shared;
++    uint32_t td = (uint32_t)rt_invoke(c, r->GetTexture, 1, &arg);
++    if (!td) return 0;
++    uint32_t hnd = nr_upload_dtx(td);
++    if (r->FreeTexture) { uint64_t farg = shared; rt_invoke(c, r->FreeTexture, 1, &farg); }
++    if (!hnd) return 0;
++    ST32(shared + 0x0cu, hnd);
++    return hnd;
++#else
++    (void)c; (void)shared; return 0;
++#endif
++}
++
++static void nr_reserve_verts(size_t n)
++{
++    if (nr_vcount + n <= nr_vcap) return;
++    size_t cap = nr_vcap ? nr_vcap * 2 : 4096;
++    while (cap < nr_vcount + n) cap *= 2;
++    float* p = (float*)realloc(nr_vbuf, cap * 9 * sizeof(float));
++    if (!p) return;
++    nr_vbuf = p; nr_vcap = cap;
++}
++static void nr_push_vert(float x, float y, float z, float u, float v,
++                         float r, float g, float b, float a)
++{
++    if (nr_vcount >= nr_vcap) nr_reserve_verts(1);
++    if (nr_vcount >= nr_vcap) return;
++    float* p = nr_vbuf + nr_vcount * 9;
++    p[0] = x; p[1] = y; p[2] = z; p[3] = u; p[4] = v;
++    p[5] = r; p[6] = g; p[7] = b; p[8] = a;
++    nr_vcount++;
++}
++static void nr_begin_draw(uint32_t tex, const float tint[4])
++{
++    if (nr_ndraws) {
++        NrDraw* d = &nr_draws[nr_ndraws - 1];
++        if (d->tex == tex && !memcmp(d->tint, tint, sizeof d->tint)) return;
++    }
++    if (nr_ndraws >= nr_dcap) {
++        size_t cap = nr_dcap ? nr_dcap * 2 : 256;
++        NrDraw* p = (NrDraw*)realloc(nr_draws, cap * sizeof *p);
++        if (!p) return;
++        nr_draws = p; nr_dcap = cap;
++    }
++    NrDraw* d = &nr_draws[nr_ndraws++];
++    d->first = nr_vcount; d->count = 0; d->tex = tex;
++    memcpy(d->tint, tint, sizeof d->tint);
++}
++static void nr_close_draws(void)
++{
++    for (size_t i = 0; i < nr_ndraws; i++) {
++        size_t next = i + 1 < nr_ndraws ? nr_draws[i + 1].first : nr_vcount;
++        nr_draws[i].count = next > nr_draws[i].first ? next - nr_draws[i].first : 0;
++    }
++}
++static int nr_sphere_visible(const float c[3], float r)
++{
++    for (int i = 0; i < 6; i++) {
++        const float* p = nr_frustum[i];
++        if (p[0] * c[0] + p[1] * c[1] + p[2] * c[2] - p[3] < -r) return 0;
++    }
++    return 1;
++}
++static void nr_draw_bsp(CPU* c, uint32_t bsp, const float* model, const float tint[4])
++{
++    if (!bsp) return;
++    uint32_t polies = LD32(bsp + 0xa0u), count = LD32(bsp + 0xa4u);
++    if (!polies || count > 200000u) return;
++    for (uint32_t i = 0; i < count; i++) {
++        uint32_t poly = LD32(polies + i * 4);
++        if (!poly) continue;
++        uint32_t surf = LD32(poly + 0x28u);
++        if (!surf) continue;
++        uint32_t flags = LD32(surf + 0x38u) & 0x1fffffffu;
++        if (flags & (0x4u | 0x10u)) continue;      /* invisible / sky */
++        float cen[3];
++        nr_ldvec(cen, poly + 0x18u);
++        float radius = nr_f32(poly + 0x24u);
++        if (model) { float t[3]; nr_xform_point(model, cen[0], cen[1], cen[2], t); memcpy(cen, t, sizeof t); }
++        if (!nr_sphere_visible(cen, radius)) continue;
++        if (!model) {
++            uint32_t plane = LD32(surf + 0x34u);
++            if (plane && nr_f32(plane) * nr_cam[0] + nr_f32(plane + 4) * nr_cam[1] +
++                         nr_f32(plane + 8) * nr_cam[2] - nr_f32(plane + 12) <= 0.01f)
++                continue;
++        }
++        uint32_t nverts = LD32(poly + 0x50u) & 0xffffu;
++        if (nverts < 3 || nverts > 256) continue;
++        uint32_t verts = poly + 0x54u;
++        uint32_t shared = LD32(surf + 0x30u);
++        uint32_t tex = shared ? nr_bind_shared(c, shared) : 0;
++        if (shared && !tex) continue;
++        float umul = tex ? nr_f32(tex + NR_TEX_UMUL) : 0.0f;
++        float vmul = tex ? nr_f32(tex + NR_TEX_VMUL) : 0.0f;
++
++        /* Read the whole convex fan first, then emit its triangle list.  The
++         * vertex batch may reallocate while pushing, so nothing may hold a
++         * pointer into it. */
++        float p[256][3], uv[256][2], col[256][4];
++        uint32_t n = 0, v = verts;
++        for (uint32_t j = 0; j < nverts; j++, v += 0x18u) {
++            uint32_t pp = LD32(v);
++            if (!pp) break;
++            float q[3];
++            nr_ldvec(q, pp);
++            if (model) nr_xform_point(model, q[0], q[1], q[2], q);
++            memcpy(p[n], q, sizeof q);
++            uv[n][0] = nr_f32(v + 4) * umul;
++            uv[n][1] = nr_f32(v + 8) * vmul;
++            const uint8_t* h = (const uint8_t*)G2H(v + 0x14u);
++            col[n][0] = h[2] / 255.0f; col[n][1] = h[1] / 255.0f;
++            col[n][2] = h[0] / 255.0f; col[n][3] = h[3] / 255.0f;
++            n++;
++        }
++        if (n < 3) continue;
++        nr_begin_draw(tex, tint);
++        for (uint32_t j = 1; j + 1 < n; j++) {
++            nr_push_vert(p[0][0], p[0][1], p[0][2], uv[0][0], uv[0][1],
++                         col[0][0], col[0][1], col[0][2], col[0][3]);
++            nr_push_vert(p[j][0], p[j][1], p[j][2], uv[j][0], uv[j][1],
++                         col[j][0], col[j][1], col[j][2], col[j][3]);
++            nr_push_vert(p[j + 1][0], p[j + 1][1], p[j + 1][2], uv[j + 1][0], uv[j + 1][1],
++                         col[j + 1][0], col[j + 1][1], col[j + 1][2], col[j + 1][3]);
++        }
++    }
++}
++
++/* Node animation.  SetupTransformMaker is a vtable thiscall on the instance;
++ * it fills the time refs, then we evaluate the primary track's keyframes. */
++typedef struct {
++    CPU* c;
++    uint32_t model, nodes, nnodes, anims, nanims;
++    uint32_t anim0, anim1, owner, tm, out;
++    uint16_t prev_anim, prev_frame, cur_anim, cur_frame;
++    float pct;
++    uint32_t calls;
++} NrAnimCtx;
++static void nr_anim_node(NrAnimCtx* x, uint32_t index, const float parent[16], int depth)
++{
++    if (depth > 64 || index >= x->nnodes || x->calls++ > 4096) return;
++    uint32_t node = LD32(x->nodes + index * 4);
++    if (!node) return;
++    float pos[3], rot[4], a[8], b[8];
++    /* a/b hold {position[3], quaternion[4]}: identity by default. */
++    memset(a, 0, sizeof a);
++    memset(b, 0, sizeof b);
++    a[7] = b[7] = 1.0f;
++    if (x->anim0 && x->anim1) {
++        uint32_t arr0 = LD32(x->anim0 + 4), arr1 = LD32(x->anim1 + 4);
++        if (arr0 && arr1) {
++            uint32_t e0 = LD32(arr0 + index * 4), e1 = LD32(arr1 + index * 4);
++            if (e0 && e1) {
++                uint32_t xf0 = LD32(e0 + 0x0cu), xf1 = LD32(e1 + 0x0cu);
++                if (xf0 && xf1) {
++                    nr_read_xform(xf0, x->prev_frame, a, a + 4);
++                    nr_read_xform(xf1, x->cur_frame, b, b + 4);
++                }
++            }
++        }
++    }
++    nr_quat_blend(rot, a + 4, b + 4, x->pct);
++    for (int i = 0; i < 3; i++) pos[i] = a[i] + (b[i] - a[i]) * x->pct;
++    if (index == 0 && x->anims) {
++        uint32_t ai0 = x->anims + (x->prev_anim < x->nanims ? x->prev_anim : 0) * 0x20u;
++        uint32_t ai1 = x->anims + (x->cur_anim < x->nanims ? x->cur_anim : 0) * 0x20u;
++        for (int i = 0; i < 3; i++) pos[i] += nr_f32(ai0 + 0x14u + 4u * (uint32_t)i) * (1.0f - x->pct) +
++                                              nr_f32(ai1 + 0x14u + 4u * (uint32_t)i) * x->pct;
++    }
++    float offset[3] = { 0, 0, 0 };
++    if (LD32(node + 0x12u) & 2) nr_ldvec(offset, node + 4);
++    else memcpy(offset, pos, sizeof offset);
++    float local[16];
++    nr_quat_matrix(rot, offset, local);
++    float world[16];
++    nr_mat_mul_row(world, parent, local);
++    if (x->owner) {
++        uint32_t rels = LD32(x->owner + 4);
++        if (rels) {
++            float rp[3], rq[4], rm[16];
++            nr_read_xform(rels, index, rp, rq);
++            nr_quat_matrix(rq, rp, rm);
++            nr_mat_mul_row(world, world, rm);
++        }
++    }
++    if (x->tm) {
++        uint32_t cb = LD32(x->tm + 0xecu);
++        if (cb) {
++            /* NodeControlFn(LTObject*, uint32 node, LTMatrix* out, void* user):
++             * a plain 4-argument callback, and the matrix is a guest pointer. */
++            uint64_t args[4] = { LD32(x->tm + 0xf4u), index,
++                                 x->out + (uint64_t)index * 64u, LD32(x->tm + 0xf0u) };
++            rt_invoke(x->c, cb, 4, args);
++        }
++    }
++    memcpy(G2H(x->out) + index * 64, world, 64);
++    uint32_t kids = LD32(node + 0x1cu), nkids = LD32(node + 0x20u);
++    for (uint32_t i = 0; i < nkids && nkids < 1024; i++) {
++        uint32_t kid = LD32(kids + i * 4);
++        if (kid) nr_anim_node(x, LD32(kid + 0x10u), world, depth + 1);
++    }
++}
++static uint32_t nr_model_xforms(CPU* c, uint32_t obj, uint32_t model, uint32_t* count)
++{
++    *count = 0;
++    uint32_t nn = LD32(model + 0x2cu) & 0xffffu;
++    if (!nn || nn > 1024) return 0;
++    uint32_t out = g_calloc((uint64_t)nn * 64);
++    if (!out) return 0;
++    float ident[16];
++    nr_mat_ident_row(ident);
++    for (uint32_t i = 0; i < nn; i++) memcpy(G2H(out) + i * 64, ident, 64);
++    *count = nn;
++
++    uint32_t vtbl = LD32(obj), setup = vtbl ? LD32(vtbl + 0x38u) : 0;
++    if (!setup) return out;
++    uint32_t tm = g_calloc(0x300);
++    if (!tm) return out;
++    uint64_t args[2] = { obj, tm };        /* __thiscall SetupTransformMaker(this, tm) */
++    rt_invoke(c, setup, 2, args);
++    uint32_t nrefs = LD32(tm + 0xe0u);
++    uint32_t m0 = LD32(tm);
++    if (!m0 || !nrefs || nrefs > 8) { g_free(tm); return out; }
++
++    NrAnimCtx x;
++    memset(&x, 0, sizeof x);
++    x.c = c; x.model = m0; x.tm = tm; x.out = out;
++    x.nodes = LD32(m0 + 0x28u); x.nnodes = LD32(m0 + 0x2cu) & 0xffffu;
++    x.anims = LD32(m0 + 0x168u); x.nanims = LD32(m0 + 0x16cu) & 0xffffu;
++    x.prev_anim = (uint16_t)(LD32(tm + 4) & 0xffffu);
++    x.prev_frame = (uint16_t)((LD32(tm + 4) >> 16) & 0xffffu);
++    x.cur_anim = (uint16_t)(LD32(tm + 0x0cu) & 0xffffu);
++    x.cur_frame = (uint16_t)((LD32(tm + 0x0cu) >> 16) & 0xffffu);
++    x.pct = nr_f32(tm + 0x14u);
++    if (x.prev_anim < x.nanims) {
++        uint32_t ai = x.anims + x.prev_anim * 0x20u;
++        x.anim0 = LD32(ai); x.owner = LD32(ai + 4);
++    }
++    if (x.cur_anim < x.nanims) x.anim1 = LD32(x.anims + x.cur_anim * 0x20u);
++    uint32_t root = 0xffffffffu;
++    for (uint32_t i = 0; i < x.nnodes; i++) {
++        uint32_t n = LD32(x.nodes + i * 4);
++        if (n && LD32(n + 0x28u) == 0xffffffffu) { root = LD32(n + 0x10u); break; }
++    }
++    if (root == 0xffffffffu) root = 0;
++    nr_anim_node(&x, root, ident, 0);
++    g_free(tm);
++    return out;
++}
++static void nr_object_matrix(uint32_t obj, float gl[16])
++{
++    float q[4], p[3], s[3], row[16];
++    for (int i = 0; i < 4; i++) q[i] = nr_f32(obj + 0x9cu + 4u * (uint32_t)i);
++    for (int i = 0; i < 3; i++) { p[i] = nr_f32(obj + 0x18cu + 4u * (uint32_t)i); s[i] = nr_f32(obj + 0xacu + 4u * (uint32_t)i); }
++    nr_quat_matrix(q, p, row);
++    for (int c = 0; c < 3; c++)
++        for (int r = 0; r < 3; r++) row[r * 4 + c] *= s[c];
++    for (int r = 0; r < 3; r++) row[r * 4 + 3] = p[r];
++    for (int r = 0; r < 4; r++)
++        for (int c = 0; c < 4; c++) gl[c * 4 + r] = row[r * 4 + c];
++}
++static void nr_guest_matrix_to_gl(uint32_t addr, float gl[16])
++{
++    for (int r = 0; r < 4; r++)
++        for (int c = 0; c < 4; c++) gl[c * 4 + r] = nr_f32(addr + (uint32_t)(r * 4 + c) * 4);
++}
++static void nr_draw_model(CPU* c, uint32_t obj)
++{
++    uint32_t model = LD32(obj + 0x1dcu);
++    if (!model) return;
++    uint32_t pieces = LD32(model + 0x38u), np = LD32(model + 0x3cu) & 0xffffu;
++    if (!pieces || np > 1024) return;
++    float objm[16];
++    nr_object_matrix(obj, objm);
++    uint32_t nodes = 0, nn = 0;
++    nodes = nr_model_xforms(c, obj, model, &nn);
++    for (uint32_t pi = 0; pi < np; pi++) {
++        uint32_t piece = LD32(pieces + pi * 4);
++        if (!piece) continue;
++        uint32_t verts = LD32(piece + 4), nv = LD32(piece + 8) & 0xffffu;
++        uint32_t tris = LD32(piece + 0x14u), nt = LD32(piece + 0x18u) & 0xffffu;
++        if (!verts || !tris || nv > 512 || nt > 20000) continue;
++        uint32_t skin = LD32(piece + 0x24u) & 1u;
++        uint32_t shared = LD32(obj + 0x1b8u + skin * 4u);
++        uint32_t tex = shared ? nr_bind_shared(c, shared) : 0;
++        uint32_t tint = obj + 0x94u;
++        float t[4] = { LD8(tint) / 255.0f, LD8(tint + 1) / 255.0f,
++                       LD8(tint + 2) / 255.0f, LD8(tint + 3) / 255.0f };
++        nr_begin_draw(tex, t);
++        for (uint32_t ti = 0; ti < nt; ti++) {
++            uint32_t tri = tris + ti * 0x20u;
++            uint32_t idx[3];
++            for (int k = 0; k < 3; k++) idx[k] = LD32(tri + (uint32_t)k * 2u) & 0xffffu;
++            for (int k = 0; k < 3; k++) {
++                uint32_t v = verts + idx[k] * 0x20u;
++                uint32_t wp = LD32(v), nw = LD32(v + 4) & 0xffffu;
++                float lp[3] = { nr_f32(v + 8), nr_f32(v + 12), nr_f32(v + 16) };
++                if (wp && nw && nodes) {
++                    float acc[3] = { 0, 0, 0 };
++                    for (uint32_t j = 0; j < nw && j < 64; j++) {
++                        uint32_t w = wp + j * 0x14u;
++                        uint32_t ni = LD32(w + 0x10u);
++                        if (ni >= nn) continue;
++                        uint8_t* xf = (uint8_t*)G2H(nodes) + ni * 64;
++                        float xfp[3], wt = nr_f32(w + 12);
++                        nr_apply_xform((const float*)xf,
++                                       (float[3]){ nr_f32(w), nr_f32(w + 4), nr_f32(w + 8) }, xfp);
++                        for (int a = 0; a < 3; a++) acc[a] += xfp[a] * wt;
++                    }
++                    memcpy(lp, acc, sizeof lp);
++                }
++                float p[3];
++                nr_xform_point(objm, lp[0], lp[1], lp[2], p);
++                nr_push_vert(p[0], p[1], p[2], nr_f32(tri + 8 + 8u * (uint32_t)k),
++                             nr_f32(tri + 12 + 8u * (uint32_t)k), t[0], t[1], t[2], t[3]);
++            }
++        }
++    }
++    g_free(nodes);
++}
++static void nr_draw_sprite(CPU* c, uint32_t obj)
++{
++    uint32_t fp = LD32(obj + 0x1b0u);
++    uint32_t shared = fp ? LD32(fp) : 0;
++    uint32_t tex = shared ? nr_bind_shared(c, shared) : 0;
++    if (shared && !tex) return;
++    uint32_t base = obj + 0x94u;
++    float t[4] = { LD8(base) / 255.0f, LD8(base + 1) / 255.0f,
++                   LD8(base + 2) / 255.0f, LD8(base + 3) / 255.0f };
++    uint32_t p = obj + 0x18cu, s = obj + 0xacu;
++    float pos[3] = { nr_f32(p), nr_f32(p + 4), nr_f32(p + 8) };
++    float sc[3] = { nr_f32(s), nr_f32(s + 4), nr_f32(s + 8) };
++    if (!nr_sphere_visible(pos, nr_f32(obj + 0x1a4u))) return;
++    float w = tex ? (float)LD32(tex + NR_TEX_WIDTH) : 1.0f;
++    float h = tex ? (float)LD32(tex + NR_TEX_HEIGHT) : 1.0f;
++    float hw = w * sc[0], hh = h * sc[1];
++    float u0 = tex ? nr_f32(tex + NR_TEX_UMUL) * 2.0f : 0.0f;
++    float v0 = tex ? nr_f32(tex + NR_TEX_VMUL) * 2.0f : 0.0f;
++    float u1 = tex ? nr_f32(tex + NR_TEX_UMUL) * (w - 2.0f) : 1.0f;
++    float v1 = tex ? nr_f32(tex + NR_TEX_VMUL) * (h - 2.0f) : 1.0f;
++    float corners[4][3];
++    for (int i = 0; i < 4; i++) {
++        float sx = (i == 0 || i == 3) ? -hw : hw;
++        float sy = (i < 2) ? hh : -hh;
++        for (int a = 0; a < 3; a++)
++            corners[i][a] = pos[a] + nr_cam_r[0][a] * sx + nr_cam_r[1][a] * sy;
++    }
++    nr_begin_draw(tex, t);
++    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
++    static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
++    for (int k = 0; k < 6; k++) {
++        int i = order[k];
++        nr_push_vert(corners[i][0], corners[i][1], corners[i][2],
++                     uv[i][0] ? u1 : u0, uv[i][1] ? v1 : v0, t[0], t[1], t[2], t[3]);
++    }
++}
++static void nr_queue_object(CPU* c, uint32_t obj, uint32_t frame, uint32_t depth)
++{
++    if (!obj || depth > 32) return;
++    uint32_t flags = LD32(obj + 0x88u);
++    int type = (int8_t)LD8(obj + 0xbcu);
++    if (!(flags & 1) || type <= 0 || type >= 11 || LD32(obj + 0x58u) == frame) return;
++    if (LD32(obj + 0x188u)) return;
++    ST32(obj + 0x58u, frame);
++    float p[3];
++    nr_ldvec(p, obj + 0x18cu);
++    if (!nr_sphere_visible(p, nr_f32(obj + 0x1a4u))) return;
++    if (type == 2) {                       /* world model */
++        uint32_t bsp = LD32(obj + 0x1a8u);
++        if (bsp) {
++            float m[16];
++            nr_guest_matrix_to_gl(obj + 0x1f0u, m);
++            float t[4] = { LD8(obj + 0x94u) / 255.0f, LD8(obj + 0x95u) / 255.0f,
++                           LD8(obj + 0x96u) / 255.0f, LD8(obj + 0x97u) / 255.0f };
++            nr_draw_bsp(c, bsp, m, t);
++        }
++    } else if (type == 3) {
++        nr_draw_sprite(c, obj);
++    } else if (type == 1) {
++        nr_draw_model(c, obj);
++    }
++    uint32_t att = LD32(obj + 0x98u);
++    for (uint32_t n = 0; att && n < 64; n++, att = LD32(att + 0x24u)) {
++        uint32_t process = nr_rs ? LD32(nr_rs) : 0;
++        if (!process) break;
++        uint64_t args[2] = { obj, att };
++        uint32_t child = (uint32_t)rt_invoke(c, process, 2, args);
++        if (child) nr_queue_object(c, child, frame, depth + 1);
++    }
++}
++static uint32_t nr_find_bsp(uint32_t world, uint32_t flag)
++{
++    uint32_t arr = LD32(world + 0x18cu), n = LD32(world + 0x190u);
++    int log = nr_scene_calls <= 2 || nr_scene_calls % 6000u == 0;
++    if (log)
++        host_log("[ren] find_bsp want=%x world=%x arr=%x n=%u", flag, world, arr, n);
++    int shown = 0;
++    for (uint32_t i = 0; i < n && i < 4096; i++) {
++        uint32_t wd = LD32(arr + i * 4);
++        if (!wd) continue;
++        uint32_t bsp = LD32(wd + 4);
++        if (log && shown++ < 8)
++            host_log("[ren] find_bsp[%u] want=%x wd=%x bsp=%x info=%x", i, flag, wd, bsp,
++                     bsp ? LD32(bsp + 0x48u) : 0);
++        if (bsp && (LD32(bsp + 0x48u) & flag)) return bsp;
++    }
++    return 0;
++}
++static void nr_flush_scene(void)
++{
++#if NR_WEBGL
++    if (!nr_vcount || !nr_ndraws || !nr_3d_prog || !nr_screen_fbo) return;
++    nr_close_draws();
++    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)nr_screen_fbo);
++    glViewport(nr_vx, nr_vy, nr_vw, nr_vh);
++    glDisable(GL_SCISSOR_TEST);
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LEQUAL);
++    glDepthMask(GL_TRUE);
++    glDisable(GL_CULL_FACE);
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++    glUseProgram((GLuint)nr_3d_prog);
++    glUniformMatrix4fv(nr_u_vp, 1, GL_FALSE, nr_vp);
++    glBindVertexArray((GLuint)nr_3d_vao);
++    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)nr_3d_vbo);
++    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nr_vcount * 9 * sizeof(float), nr_vbuf, GL_STREAM_DRAW);
++    for (size_t i = 0; i < nr_ndraws; i++) {
++        NrDraw* d = &nr_draws[i];
++        if (!d->count) continue;
++        glActiveTexture(GL_TEXTURE0);
++        glBindTexture(GL_TEXTURE_2D, d->tex ? (GLuint)LD32(d->tex) : 0);
++        glUniform1i(nr_u_tex3d, 0);
++        glUniform1i(nr_u_use_tex, d->tex ? 1 : 0);
++        glUniform4fv(nr_u_tint, 1, d->tint);
++        glDrawArrays(GL_TRIANGLES, (GLint)d->first, (GLint)d->count);
++    }
++    glBindVertexArray(0);
++    glBindBuffer(GL_ARRAY_BUFFER, 0);
++    nr_has_content = 1;
++    nr_dirty = 1;
++    nr_screen_shadow_valid = 0;
++#endif
++}
++static void nr_dump_scene(uint32_t scene)
++{
++    char line[256];
++    for (uint32_t base = 0; base < 0x100u; base += 0x40u) {
++        int n = snprintf(line, sizeof line, "[ren] scene raw +%02x:", base);
++        for (uint32_t i = 0; i < 0x40u; i += 4)
++            n += snprintf(line + n, sizeof(line) - n, " %08x",
++                          (uint32_t)LD32(scene + base + i));
++        host_log("%s", line);
++    }
++}
++static void nr_RenderScene(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t scene = (uint32_t)A1;
++    if (!scene) { RET(0); return; }
++    if (A1) { nr_has_content = 1; nr_dirty = 1; nr_screen_shadow_valid = 0; }
++    if (!nr_webgl_ready || !nr_3d_prog || !nr_rs) { RET(1); return; }
++    nr_scene_calls++;
++    if (nr_scene_calls <= 2 || nr_scene_calls % 6000u == 0) nr_dump_scene(scene);
++
++    nr_vcount = nr_ndraws = 0;
++    /* Shipped LithTech/AvP2 SceneDesc (nolfsrc ltworld.h, 0xec bytes):
++     * viewport 0xa4, FOV 0xb4/0xb8, far 0xbc, camera 0xc0,
++     * rotation 0xcc, object list 0xdc/0xe0.  The rewritten Linux port has a
++     * later 0x104-byte layout, but the browser runs the original PE engine. */
++    int l = (int)(LD32(scene + 0xa4u) & 0x7fffffffu);
++    int t = (int)(LD32(scene + 0xa8u) & 0x7fffffffu);
++    int r = (int)(LD32(scene + 0xacu) & 0x7fffffffu);
++    int b = (int)(LD32(scene + 0xb0u) & 0x7fffffffu);
++    nr_vx = l; nr_vy = nr_h - (uint32_t)b;
++    nr_vw = (uint32_t)(r - l); nr_vh = (uint32_t)(b - t);
++    if (nr_vw < 1) nr_vw = 1;
++    if (nr_vh < 1) nr_vh = 1;
++    nr_cam[0] = nr_f32(scene + 0xc0u);
++    nr_cam[1] = nr_f32(scene + 0xc4u);
++    nr_cam[2] = nr_f32(scene + 0xc8u);
++    float q[4], cam_m[16];
++    for (int i = 0; i < 4; i++) q[i] = nr_f32(scene + 0xccu + 4u * (uint32_t)i);
++    nr_quat_matrix(q, nr_cam, cam_m);
++    for (int row = 0; row < 3; row++)
++        for (int col = 0; col < 3; col++) nr_cam_r[row][col] = cam_m[row * 4 + col];
++
++    float near_z = 7.0f, far_z = nr_f32(scene + 0xbcu);
++    if (far_z < 3.0f) far_z = 3.0f;
++    if (far_z > 500000.0f) far_z = 500000.0f;
++    float tx = tanf(nr_f32(scene + 0xb4u) * 0.5f) * ((float)nr_vw / (float)nr_vh) / (4.0f / 3.0f);
++    float ty = tanf(nr_f32(scene + 0xb8u) * 0.5f);
++    if (tx < 0.001f) tx = 0.001f;
++    if (ty < 0.001f) ty = 0.001f;
++    float P[16] = {
++        1.0f / tx, 0, 0, 0,
++        0, 1.0f / ty, 0, 0,
++        0, 0, (far_z + near_z) / (far_z - near_z), 1,
++        0, 0, -2.0f * far_z * near_z / (far_z - near_z), 0,
++    };
++    float V[16];
++    for (int row = 0; row < 3; row++) {
++        V[row] = nr_cam_r[0][row];
++        V[4 + row] = nr_cam_r[1][row];
++        V[8 + row] = nr_cam_r[2][row];
++        V[12 + row] = -(nr_cam_r[0][row] * nr_cam[0] + nr_cam_r[1][row] * nr_cam[1] +
++                        nr_cam_r[2][row] * nr_cam[2]);
++    }
++    V[3] = V[7] = V[11] = 0.0f; V[15] = 1.0f;
++    nr_mat_mul_col(nr_vp, P, V);
++
++    float cam_planes[6][4] = {
++        { 0, 0, 1, near_z }, { 0, 0, -1, -far_z },
++        { 1, 0, tx, 0 }, { -1, 0, tx, 0 },
++        { 0, 1, ty, 0 }, { 0, -1, ty, 0 },
++    };
++    for (int i = 0; i < 6; i++) {
++        float nx = nr_cam_r[0][0] * cam_planes[i][0] + nr_cam_r[0][1] * cam_planes[i][1] + nr_cam_r[0][2] * cam_planes[i][2];
++        float ny = nr_cam_r[1][0] * cam_planes[i][0] + nr_cam_r[1][1] * cam_planes[i][1] + nr_cam_r[1][2] * cam_planes[i][2];
++        float nz = nr_cam_r[2][0] * cam_planes[i][0] + nr_cam_r[2][1] * cam_planes[i][1] + nr_cam_r[2][2] * cam_planes[i][2];
++        float len2 = nx * nx + ny * ny + nz * nz;
++        float len = len2 > 1e-12f ? sqrtf(len2) : 1.0f;
++        float d = nx * nr_cam[0] + ny * nr_cam[1] + nz * nr_cam[2] + cam_planes[i][3];
++        nr_frustum[i][0] = nx / len; nr_frustum[i][1] = ny / len; nr_frustum[i][2] = nz / len;
++        nr_frustum[i][3] = d / len;
++    }
++
++    /* DRAWMODE_NORMAL (1) draws the world; DRAWMODE_OBJECTLIST (2) only the
++     * object list.  RenderContext::m_pMainWorld is at +0x08. */
++    int32_t draw_mode = (int32_t)LD32(scene);
++    uint32_t ctx = LD32(scene + 0x34u);
++    uint32_t world = (ctx && draw_mode != 2) ? LD32(ctx + 8u) : 0;
++    NinaRenderStruct* rs = (NinaRenderStruct*)G2H(nr_rs);
++    uint32_t frame = rs->IncObjectFrameCode ? (uint32_t)rt_invoke(c, rs->IncObjectFrameCode, 0, NULL) : 1;
++    if (!frame) frame = 1;
++    if (rs->IncCurTextureFrameCode) rt_invoke(c, rs->IncCurTextureFrameCode, 0, NULL);
++
++    static const float white[4] = { 1, 1, 1, 1 };
++    uint32_t main_bsp = 0, vis = 0;
++    if (world) {
++        main_bsp = nr_find_bsp(world, 0x4);
++        nr_draw_bsp(c, main_bsp, NULL, white);
++        vis = nr_find_bsp(world, 0x20);
++        if (!vis) vis = main_bsp;
++        if (vis) {
++            uint32_t nodes = LD32(vis + 0x70u), nn = LD32(vis + 0x74u);
++            for (uint32_t i = 0; i < nn && nodes && i < 200000u; i++) {
++                uint32_t head = nodes + i * 0x18u + 0x0cu;
++                uint32_t cur = LD32(head);
++                for (uint32_t k = 0; cur && cur != head && k < 4096; k++) {
++                    uint32_t obj = LD32(cur + 8);
++                    if (obj) nr_queue_object(c, obj, frame, 0);
++                    cur = LD32(cur);
++                }
++            }
++        }
++    }
++    uint32_t objs = LD32(scene + 0xdcu), nobj = LD32(scene + 0xe0u);
++    static int state_logs;
++    static int32_t prev_mode = -1;
++    static uint32_t prev_ctx = ~0u, prev_world = ~0u, prev_main = ~0u;
++    static uint32_t prev_objs = ~0u, prev_nobj = ~0u;
++    if (state_logs < 40 && (draw_mode != prev_mode || ctx != prev_ctx || world != prev_world ||
++                            main_bsp != prev_main || objs != prev_objs || nobj != prev_nobj)) {
++        host_log("[ren] state #%u mode=%d ctx=%x world=%x main=%x vis=%x objs=%x/%u",
++                 nr_scene_calls, draw_mode, ctx, world, main_bsp, vis, objs, nobj);
++        state_logs++;
++        prev_mode = draw_mode; prev_ctx = ctx; prev_world = world; prev_main = main_bsp;
++        prev_objs = objs; prev_nobj = nobj;
++    }
++    if (nr_scene_calls <= 2 || nr_scene_calls % 6000u == 0)
++        host_log("[ren] scene abi #%u mode=%d ctx=%x world=%x main_bsp=%x vis_bsp=%x view=%d,%d-%d,%d fov=%.2f/%.2f far=%.1f cam=(%.1f,%.1f,%.1f) sky=%x/%u objs=%x/%u",
++                 nr_scene_calls, draw_mode, ctx, world, main_bsp, vis, l, t, r, b,
++                 nr_f32(scene + 0xb4u), nr_f32(scene + 0xb8u), far_z,
++                 nr_cam[0], nr_cam[1], nr_cam[2],
++                 LD32(scene + 0x9cu), LD32(scene + 0xa0u), objs, nobj);
++    for (uint32_t i = 0; objs && i < nobj && i < 200000u; i++)
++        nr_queue_object(c, LD32(objs + i * 4), frame, 0);
++    nr_flush_scene();
++    nr_scene_verts += (uint32_t)nr_vcount;
++    nr_scene_draws += (uint32_t)nr_ndraws;
++    if (nr_scene_calls <= 3 || nr_scene_calls % 600 == 0)
++        host_log("[ren] scene #%u verts=%u draws=%u world=%x objs=%u (total %u/%u)",
++                 nr_scene_calls, (unsigned)nr_vcount, (unsigned)nr_ndraws,
++                 (unsigned)world, (unsigned)nobj,
++                 (unsigned)nr_scene_verts, (unsigned)nr_scene_draws);
++    RET(1);
++}
++static void nr_RenderCommand(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_GetDirectDrawInterface(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++static void nr_SwapBuffers(CPU* c)
++{
++    nr_touch(c, __func__);
++    (void)c;
++    if (nr_has_content || nr_dirty) {
++        nr_present();
++        nr_has_content = nr_dirty = 0;
++        nr_screen_shadow_valid = 0;
++    }
++    host_browser_turned();
++}
++static void nr_GetInfoFlags(CPU* c) { nr_touch(c, __func__); (void)c; RET(0); }
++
++static void nr_GetScreenFormat(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (!A1) return;
++    NinaPFormat* f = (NinaPFormat*)G2H(A1);
++    f->m_eType = 3;                      /* BPP_32 */
++    f->m_adwMasks[0] = 0;                /* no alpha mask, like native d3d.ren */
++    f->m_adwMasks[1] = 0x00FF0000u;      /* red */
++    f->m_adwMasks[2] = 0x0000FF00u;      /* green */
++    f->m_adwMasks[3] = 0x000000FFu;      /* blue */
++    f->m_adwBits[0] = 0;
++    f->m_adwBits[1] = f->m_adwBits[2] = f->m_adwBits[3] = 8;
++    f->m_adwFirstBits[0] = 0; f->m_adwFirstBits[1] = 16;
++    f->m_adwFirstBits[2] = 8;  f->m_adwFirstBits[3] = 0;
++}
++
++static uint32_t nr_new_surface(uint32_t w, uint32_t h)
++{
++    if (!w || w > 8192) w = 640;
++    if (!h || h > 8192) h = 480;
++    uint32_t pitch = w * 4;
++    uint32_t bytes = pitch * h;
++    uint32_t p = g_calloc(bytes + NR_SURFACE_PIXELS);
++    if (!p) return 0;
++    ST32(p, w); ST32(p + 4, h); ST32(p + 8, pitch); ST32(p + 12, bytes);
++    ST32(p + 16, NR_SURF_DIRTY);
++    return p;
++}
++
++static void nr_CreateSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    RET(nr_new_surface((uint32_t)A1, (uint32_t)A2));
++}
++static void nr_DeleteSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    NinaSurface* s = nr_surface((uint32_t)A1);
++#if NR_WEBGL
++    if (nr_webgl_ready && s && (s->flags & NR_SURF_HAS_TEX)) glDeleteTextures(1, (GLuint*)&s->tex);
++#endif
++    if (A1) g_free(A1);
++}
++static void nr_GetSurfaceInfo(CPU* c)
++{
++    nr_touch(c, __func__);
++    if (!A1) return;
++    if (A2) ST32(A2, LD32(A1));
++    if (A3) ST32(A3, LD32(A1 + 4));
++    if (A4) ST32(A4, LD32(A1 + 8));
++}
++static void nr_LockSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    RET(A1 ? A1 + NR_SURFACE_PIXELS : 0);
++}
++static void nr_UnlockSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    NinaSurface* s = nr_surface((uint32_t)A1);
++    if (s) s->flags |= NR_SURF_DIRTY;
++}
++static void nr_OptimizeSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    NinaSurface* s = nr_surface((uint32_t)A1);
++    if (s) {
++        s->flags |= NR_SURF_OPTIMIZED | NR_SURF_DIRTY;
++        s->key = (uint32_t)A2;
++    }
++    RET(1);
++}
++static void nr_UnoptimizeSurface(CPU* c)
++{
++    nr_touch(c, __func__);
++    NinaSurface* s = nr_surface((uint32_t)A1);
++    if (s) { s->flags &= ~NR_SURF_OPTIMIZED; s->key = 0xFFFFFFFFu; }
++}
++
++static void nr_LockScreen(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t out = (uint32_t)ARG(5), pitch = (uint32_t)ARG(6);
++    size_t visible = (size_t)nr_w * nr_h * 4;
++    if (!nr_screen || LD32(nr_screen) != nr_w || LD32(nr_screen + 4) != nr_h) {
++        if (nr_screen) g_free(nr_screen);
++        nr_screen = g_alloc(visible + (1u << 20));
++        if (!nr_screen) { if (out) STP(out, 0); RET(0); return; }
++        ST32(nr_screen, nr_w);
++        ST32(nr_screen + 4, nr_h);
++        ST32(nr_screen + 8, nr_w * 4);
++        ST32(nr_screen + 12, (uint32_t)visible);
++        nr_screen_shadow_valid = 0;
++    }
++    if (!nr_screen_shadow_valid) {
++        nr_read_logical((uint8_t*)G2H(nr_screen + NR_SURFACE_PIXELS), visible);
++        nr_screen_shadow_valid = 1;
++    }
++    memset((uint8_t*)G2H(nr_screen + NR_SURFACE_PIXELS) + visible, 0xCD, 1u << 20);
++    nr_lock_l = (int)A1; nr_lock_t = (int)A2;
++    nr_lock_r = (int)A3; nr_lock_b = (int)A4;
++    if (nr_lock_l < 0) nr_lock_l = 0;
++    if (nr_lock_t < 0) nr_lock_t = 0;
++    if (nr_lock_r > (int)nr_w) nr_lock_r = (int)nr_w;
++    if (nr_lock_b > (int)nr_h) nr_lock_b = (int)nr_h;
++    if (nr_lock_r < nr_lock_l) nr_lock_r = nr_lock_l;
++    if (nr_lock_b < nr_lock_t) nr_lock_b = nr_lock_t;
++    if (out) STP(out, nr_screen + NR_SURFACE_PIXELS + (size_t)nr_lock_t * nr_w * 4 + (size_t)nr_lock_l * 4);
++    if (pitch) ST32(pitch, nr_w * 4);
++    nr_screen_locked = 1;
++    RET(1);
++}
++
++static void nr_UnlockScreen(CPU* c)
++{
++    nr_touch(c, __func__);
++    (void)c;
++    if (!nr_screen_locked) return;
++    int w = nr_lock_r - nr_lock_l, h = nr_lock_b - nr_lock_t;
++    if (w > 0 && h > 0 && nr_screen_tex) {
++        size_t row = (size_t)w * 4, need = row * h;
++        if (nr_read_bytes < need) {
++            uint8_t* p = (uint8_t*)realloc(nr_read_scratch, need);
++            if (p) { nr_read_scratch = p; nr_read_bytes = need; }
++        }
++        if (nr_read_scratch && nr_read_bytes >= need) {
++            uint8_t* src = (uint8_t*)G2H(nr_screen + NR_SURFACE_PIXELS);
++            /* Top-down BGRA guest pixels -> bottom-up RGBA texture upload. */
++            for (int y = 0; y < h; y++) {
++                const uint8_t* s = src + (size_t)(nr_lock_b - 1 - y) * nr_w * 4 + (size_t)nr_lock_l * 4;
++                uint8_t* d = nr_read_scratch + (size_t)y * row;
++                for (int x = 0; x < w; x++, s += 4, d += 4) {
++                    d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3];
++                }
++            }
++#if NR_WEBGL
++            if (nr_webgl_ready) {
++                glBindTexture(GL_TEXTURE_2D, (GLuint)nr_screen_tex);
++                glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)nr_lock_l, (GLint)(nr_h - nr_lock_b),
++                                (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, nr_read_scratch);
++            }
++#endif
++            nr_dirty = 1;
++        }
++    }
++    nr_screen_locked = 0;
++}
++
++static void nr_BlitToScreen(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t req = (uint32_t)A1;
++    if (!req) return;
++    uint32_t h = LD32(req);
++    NinaSurface* s = nr_surface(h);
++    if (!s || !s->width || !s->height) return;
++    int sl = 0, st = 0, sr = (int)s->width, sb = (int)s->height;
++    int dl = 0, dt = 0, dr = (int)nr_w, db = (int)nr_h;
++    nr_read_rect(LD32(req + 12), &sl, &st, &sr, &sb);
++    nr_read_rect(LD32(req + 16), &dl, &dt, &dr, &db);
++    if (sr <= sl || sb <= st || dr <= dl || db <= dt) return;
++
++    uint32_t opts = LD32(req + 4), key = LD32(req + 8);
++    float alpha = rt_bits_f32(LD32(req + 20));
++    int use_key = (opts & 1) != 0;
++    uint32_t blend = nr_blend, color = nr_color;
++    int use_tex_alpha = 0;
++
++    if (nr_optimized) {
++        if (!(s->flags & NR_SURF_OPTIMIZED)) {
++            s->flags |= NR_SURF_OPTIMIZED | NR_SURF_DIRTY;
++            s->key = use_key ? key : 0xFFFFFFFFu;
++        }
++        use_key = 0;
++        use_tex_alpha = 1;
++    } else {
++        /* ReallyBlitToScreen ignores blend/color/alpha and only honours the
++         * request's color key, matching the stock d3d.ren direct-copy path. */
++        blend = 1;                       /* SOLID */
++        color = 0xFFFFFFFFu;
++        alpha = 1.0f;
++    }
++
++    uint32_t tex = nr_ensure_surface_texture(h);
++    if (!tex) return;
++
++    /* Stock contain-fits pre-3D fullscreen images so the intro splash keeps
++     * its aspect ratio when the window is 16:9. */
++    if (!nr_in3d && sl == 0 && st == 0 && sr == (int)s->width && sb == (int)s->height &&
++        dl == 0 && dt == 0 && s->width >= 320 && s->height >= 200) {
++        int rw = dr - dl, rh = db - dt;
++        if ((rw == 640 && rh == 480) || (rw == (int)nr_w && rh == (int)nr_h)) {
++            float sa = (float)s->width / (float)s->height;
++            float wa = (float)nr_w / (float)nr_h;
++            if (wa > sa) {
++                int tw = (int)((float)nr_h * sa + 0.5f);
++                dl = ((int)nr_w - tw) / 2;
++                dr = dl + tw;
++                dt = 0; db = (int)nr_h;
++            } else if (wa < sa) {
++                int th = (int)((float)nr_w / sa + 0.5f);
++                dt = ((int)nr_h - th) / 2;
++                db = dt + th;
++                dl = 0; dr = (int)nr_w;
++            }
++        }
++    }
++    nr_draw_quad(tex, s->width, s->height, sl, st, sr, sb, dl, dt, dr, db,
++                 alpha, color, use_key, key, use_tex_alpha, blend);
++}
++static void nr_WarpToScreen(CPU* c)
++{
++    nr_touch(c, __func__);
++    /* The shipped d3d.ren ignores the point array and reuses the ordinary
++     * blit request, so the same textured quad is sufficient here. */
++    nr_BlitToScreen(c);
++    RET(1);
++}
++static void nr_MakeScreenShot(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_ReadConsoleVariables(CPU* c) { nr_touch(c, __func__); (void)c; }
++static void nr_BlitFromScreen(CPU* c)
++{
++    nr_touch(c, __func__);
++    uint32_t req = (uint32_t)A1;
++    if (!req) return;
++    uint32_t handle = LD32(req);          /* RenderBlitRequest::m_pSurfaceData */
++    NinaSurface* s = nr_surface(handle);
++    if (!s || !s->width || !s->height) return;
++    size_t need = (size_t)nr_w * nr_h * 4;
++    if (nr_read_bytes < need) {
++        uint8_t* p = (uint8_t*)realloc(nr_read_scratch, need);
++        if (!p) return;
++        nr_read_scratch = p;
++        nr_read_bytes = need;
++    }
++    nr_read_logical(nr_read_scratch, nr_read_bytes);
++    uint32_t w = s->width < nr_w ? s->width : nr_w;
++    uint32_t h = s->height < nr_h ? s->height : nr_h;
++    uint8_t* dst = nr_pixels(handle);
++    for (uint32_t y = 0; y < h; y++)
++        memcpy(dst + (size_t)y * s->pitch, nr_read_scratch + (size_t)y * nr_w * 4, w * 4);
++    s->flags |= NR_SURF_DIRTY;
++}
++
++HLE(RenderDLLSetup)
++{
++    uint32_t rs = (uint32_t)A1;
++    if (!rs) return;
++    nr_rs = rs;
++    NinaRenderStruct* r = (NinaRenderStruct*)G2H(rs);
++/* Slots +0x00..+0x38 are engine-installed callbacks (LoadTexture,
++ * GetConsoleVar, dalloc, ...).  d3d.ren leaves them alone; the HLE stubs above
++ * are only needed when a renderer calls them, which this one does not. */
++#define NRSET(field, fn) r->field = nr_thunk(fn, #fn)
++    NRSET(Init, nr_Init);
++    NRSET(Term, nr_Term);
++    NRSET(BindTexture, nr_BindTexture);
++    NRSET(UnbindTexture, nr_UnbindTexture);
++    NRSET(RebindLightmaps, nr_RebindLightmaps);
++    NRSET(CreateContext, nr_CreateContext);
++    NRSET(DeleteContext, nr_DeleteContext);
++    NRSET(Clear, nr_Clear);
++    NRSET(Start3D, nr_Start3D);
++    NRSET(End3D, nr_End3D);
++    NRSET(IsIn3D, nr_IsIn3D);
++    NRSET(StartOptimized2D, nr_StartOptimized2D);
++    NRSET(EndOptimized2D, nr_EndOptimized2D);
++    NRSET(IsInOptimized2D, nr_IsInOptimized2D);
++    NRSET(SetOptimized2DBlend, nr_SetOptimized2DBlend);
++    NRSET(GetOptimized2DBlend, nr_GetOptimized2DBlend);
++    NRSET(SetOptimized2DColor, nr_SetOptimized2DColor);
++    NRSET(GetOptimized2DColor, nr_GetOptimized2DColor);
++    NRSET(RenderScene, nr_RenderScene);
++    NRSET(RenderCommand, nr_RenderCommand);
++    NRSET(GetDirectDrawInterface, nr_GetDirectDrawInterface);
++    NRSET(SwapBuffers, nr_SwapBuffers);
++    NRSET(GetInfoFlags, nr_GetInfoFlags);
++    NRSET(GetScreenFormat, nr_GetScreenFormat);
++    NRSET(CreateSurface, nr_CreateSurface);
++    NRSET(DeleteSurface, nr_DeleteSurface);
++    NRSET(GetSurfaceInfo, nr_GetSurfaceInfo);
++    NRSET(LockSurface, nr_LockSurface);
++    NRSET(UnlockSurface, nr_UnlockSurface);
++    NRSET(OptimizeSurface, nr_OptimizeSurface);
++    NRSET(UnoptimizeSurface, nr_UnoptimizeSurface);
++    NRSET(LockScreen, nr_LockScreen);
++    NRSET(UnlockScreen, nr_UnlockScreen);
++    NRSET(BlitToScreen, nr_BlitToScreen);
++    NRSET(WarpToScreen, nr_WarpToScreen);
++    NRSET(MakeScreenShot, nr_MakeScreenShot);
++    NRSET(ReadConsoleVariables, nr_ReadConsoleVariables);
++    NRSET(BlitFromScreen, nr_BlitFromScreen);
++#undef NRSET
++    host_log("[ren] RenderDLLSetup rs=%x", rs);
++}
++
++HLE(GetSupportedModes)
++{
++    static const struct { uint32_t w, h, bpp; } modes[] = {
++        { 640, 480, 16 }, { 640, 480, 32 }, { 800, 600, 16 }, { 800, 600, 32 },
++        { 1024, 768, 32 }, { 1280, 720, 32 },
++    };
++    uint32_t head = 0, tail = 0;
++    for (size_t i = 0; i < sizeof modes / sizeof *modes; i++) {
++        uint32_t p = g_calloc(sizeof(NinaRMode));
++        if (!p) break;
++        ST32(p + 0, 1);
++        nr_copy(p + 4, "d3d.ren", 256);
++        nr_copy(p + 260, "WebGL2", 128);
++        nr_copy(p + 388, "Nina WebGL2 renderer", 128);
++        ST32(p + 516, modes[i].w);
++        ST32(p + 520, modes[i].h);
++        ST32(p + 524, modes[i].bpp);
++        if (tail) ST32(tail + 528, p); else head = p;
++        tail = p;
++    }
++    RET(head);
++}
++
++HLE(FreeModeList)
++{
++    uint32_t p = (uint32_t)A1;
++    while (p) { uint32_t next = LD32(p + 528); g_free(p); p = next; }
++}

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phase 1 — textured quad from NINA.REZ</title>
+<style>
+body { font: 14px/1.5 ui-monospace, monospace; background: #10131a; color: #dfe6f0; margin: 24px; }
+pre { background: #1a202b; padding: 12px; border-radius: 6px; white-space: pre-wrap; }
+canvas { display: block; margin-top: 12px; background: #000; image-rendering: pixelated; }
+.ok { color: #7ee787; }
+.fail { color: #ff7b72; }
+</style>
+</head>
+<body>
+<h1>Phase 1 — WebGL2 quad textured from game data</h1>
+<pre id="out">Loading…</pre>
+<canvas id="gl" width="852" height="416"></canvas>
+<script type="module">
+import { decodePcx } from "../../app/pcx.mjs";
+
+const out = document.getElementById("out");
+const canvas = document.getElementById("gl");
+const lines = [];
+const log = (s) => { lines.push(s); out.textContent = lines.join("\n"); console.log(s); };
+
+try {
+  log("REZ_QUAD_BROWSER_START");
+
+  // The index was generated from the untouched compact NINA.REZ in place. A
+  // byte range avoids downloading the whole 95 MB archive for one 17 KB texture.
+  const index = await (await fetch("../../spikes/rez/NINA.index.json")).json();
+  const item = index.items["INTERFACE/MENUS/TITLE_NINA.PCX"];
+  if (!item) throw new Error("TITLE_NINA.PCX missing from index");
+
+  const url = "http://127.0.0.1:8082/Nina%20Agent%20Chronicles/NINA.REZ";
+  const res = await fetch(url, { headers: { Range: `bytes=${item.pos}-${item.pos + item.size - 1}` } });
+  if (res.status !== 206 && res.status !== 200) throw new Error(`REZ range HTTP ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length !== item.size) throw new Error(`short REZ read: ${bytes.length}/${item.size}`);
+
+  const image = decodePcx(bytes);
+  log(`REZ_QUAD_PCX ${image.width}x${image.height} from ${item.size} bytes`);
+
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+  if (!gl) throw new Error("WebGL2 unavailable");
+  log("REZ_QUAD_WEBGL2_OK");
+
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, `#version 300 es
+    in vec2 a_pos;
+    in vec2 a_uv;
+    out vec2 v_uv;
+    void main() {
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+      v_uv = a_uv;
+    }`);
+  gl.compileShader(vs);
+  if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(vs));
+
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, `#version 300 es
+    precision mediump float;
+    in vec2 v_uv;
+    uniform sampler2D u_tex;
+    out vec4 out_color;
+    void main() { out_color = texture(u_tex, v_uv); }`);
+  gl.compileShader(fs);
+  if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(fs));
+
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+
+  // Raw RGBA rows start at the image's top edge, so map v=0 to the top vertices.
+  const verts = new Float32Array([
+    -0.96,  0.96, 0, 0,
+     0.96,  0.96, 1, 0,
+    -0.96, -0.96, 0, 1,
+     0.96, -0.96, 1, 1,
+  ]);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  const stride = 4 * Float32Array.BYTES_PER_ELEMENT;
+  const pos = gl.getAttribLocation(program, "a_pos");
+  const uv = gl.getAttribLocation(program, "a_uv");
+  gl.enableVertexAttribArray(pos);
+  gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, stride, 0);
+  gl.enableVertexAttribArray(uv);
+  gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, image.width, image.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, image.rgba);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.05, 0.06, 0.08, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  log("REZ_QUAD_BROWSER_OK");
+  out.className = "ok";
+} catch (e) {
+  log(`REZ_QUAD_BROWSER_FAIL: ${e.message}`);
+  out.className = "fail";
+}
+</script>
+</body>
+</html>
